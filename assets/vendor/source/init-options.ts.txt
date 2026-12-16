@@ -1,0 +1,99 @@
+/**
+ * The public `init` options contract: an exact own-data object with typed callbacks and flags, and
+ * a lazy root margin the browser's `IntersectionObserver` accepts.
+ */
+
+import type { InitOptions, LazyOption } from './types'
+
+import { DEFAULT_LAZY_ROOT_MARGIN } from './protocol'
+import { isExactOwnDataObject } from './runtime-validation'
+
+const ROOT_MARGIN_TOKEN_PATTERN = /^-?(?:\d+(?:\.\d+)?|\.\d+)(?:px|%)$/
+
+const INIT_OPTION_KEYS = new Set([
+  'onReady',
+  'onResize',
+  'onError',
+  'onStateChange',
+  'lazy',
+  'debug',
+  'holdResize',
+])
+
+const LAZY_OPTION_KEYS = new Set(['rootMargin'])
+const INIT_CALLBACK_OPTION_KEYS = ['onReady', 'onResize', 'onError', 'onStateChange'] as const
+
+/**
+ * Whether `value` is a root margin in its plain spelling: one to four space-separated lengths, each
+ * ending in `px` or `%` (per W3C IntersectionObserver §2.2.1; bare unitless `0` throws SyntaxError
+ * in browsers), with no surrounding whitespace and at most 128 characters.
+ */
+export const isCanonicalRootMargin = (value: unknown): value is string => {
+  if (typeof value !== 'string' || value.length < 1 || value.length > 128) {
+    return false
+  }
+
+  if (value !== value.trim()) {
+    return false
+  }
+
+  const tokens = value.split(/\s+/)
+
+  return tokens.length <= 4
+    && tokens.every((token) => ROOT_MARGIN_TOKEN_PATTERN.test(token))
+}
+
+type OptionalValueType = 'boolean' | 'function' | 'string'
+
+const isOptionalOfType = (value: unknown, type: OptionalValueType): boolean => (
+  typeof value === 'undefined' || typeof value === type
+)
+
+const isOptionalLazyOption = (value: unknown): value is LazyOption | undefined => {
+  if (isOptionalOfType(value, 'boolean')) {
+    return true
+  }
+
+  return isExactOwnDataObject(value, LAZY_OPTION_KEYS)
+    && isOptionalOfType(value.rootMargin, 'string')
+}
+
+const isInitOptions = (value: unknown): value is InitOptions => {
+  if (!isExactOwnDataObject(value, INIT_OPTION_KEYS)) {
+    return false
+  }
+
+  if (INIT_CALLBACK_OPTION_KEYS.some((key) => !isOptionalOfType(value[key], 'function'))) {
+    return false
+  }
+
+  return isOptionalOfType(value.debug, 'boolean')
+    && isOptionalOfType(value.holdResize, 'boolean')
+    && isOptionalLazyOption(value.lazy)
+}
+
+/** The IntersectionObserver root margin a lazy option names, else the default one. */
+export const lazyRootMarginOf = (lazy: LazyOption | undefined): string => {
+  if (typeof lazy === 'object' && typeof lazy.rootMargin === 'string') {
+    return lazy.rootMargin
+  }
+
+  return DEFAULT_LAZY_ROOT_MARGIN
+}
+
+/** Throws unless `value` is absent, or exact `InitOptions` whose lazy root margin is canonical. */
+export function assertValidInitOptions(
+  value: unknown
+): asserts value is InitOptions | undefined {
+  if (typeof value === 'undefined') {
+    return
+  }
+
+  if (!isInitOptions(value)) {
+    throw new Error('aetherframe: init options do not match the public contract')
+  }
+
+  if (value.lazy && !isCanonicalRootMargin(lazyRootMarginOf(value.lazy))) {
+    throw new Error('aetherframe: lazy rootMargin must contain one to four px/% values')
+  }
+}

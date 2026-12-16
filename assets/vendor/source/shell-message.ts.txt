@@ -1,0 +1,231 @@
+import type { ContentErrorEvent, SizingMode } from './types'
+
+import {
+  MAX_DIMENSION,
+  MIN_DIMENSION,
+  SHELL_SOURCE,
+  allowsWidthCap,
+  parseShellFrameUrl,
+  validateAspectRatio,
+} from './protocol'
+
+import { isExactOwnDataObject } from './runtime-validation'
+import { isCanonicalSessionId } from './secure-session'
+
+/**
+ * The envelopes a shell document posts to its host page, and the exact-shape check every one
+ * must pass before the host reads a field of it.
+ *
+ * Compatibility contract: each envelope type's field set is closed. Every browser bundle a release
+ * published stays served at its content address and checks these sets exactly, dropping a message
+ * that fails, so a field added to an envelope breaks every pinned bundle's frames. A change ships
+ * as a new envelope type, which every published bundle drops as malformed. The sets are pinned by
+ * `__tests__/shell-envelope-contract.test.ts`.
+ */
+
+interface ShellMessageBase {
+  source: typeof SHELL_SOURCE
+  sessionId: string
+  seq: number
+  ts: number
+}
+
+export interface ShellReadyMessage extends ShellMessageBase {
+  type: 'shell:ready'
+  challenge: string
+  frameUrl: string
+  initialWidth: number
+  initialHeight: number
+  sizingMode: SizingMode
+  maxWidth?: number
+}
+
+export interface ShellResizeMessage extends ShellMessageBase {
+  type: 'shell:embed-resize'
+  height: number
+  width: number
+  sizingMode: SizingMode
+  maxWidth?: number
+}
+
+export interface ShellErrorMessage extends ShellMessageBase {
+  type: 'shell:embed-error'
+  error: ContentErrorEvent
+}
+
+export interface ShellFatalMessage extends ShellMessageBase {
+  /** the envelope type every published bundle crashes on */
+  type: 'shell:fatal'
+  /** the stable code the crash document names */
+  reason: string
+  /** the live probe challenge, when the crashing shell had received one */
+  challenge?: string
+}
+
+export type ShellMessage =
+  | ShellReadyMessage
+  | ShellResizeMessage
+  | ShellErrorMessage
+  | ShellFatalMessage
+
+export const FATAL_TYPE = 'shell:fatal'
+const FATAL_REASON_PATTERN = /^[\da-z:_-]{1,128}$/
+const SHELL_BASE_KEYS = ['source', 'type', 'sessionId', 'seq', 'ts'] as const
+
+const SHELL_READY_KEYS = new Set([
+  ...SHELL_BASE_KEYS,
+  'challenge',
+  'frameUrl',
+  'initialWidth',
+  'initialHeight',
+  'sizingMode',
+  'maxWidth',
+])
+
+const SHELL_RESIZE_KEYS = new Set([...SHELL_BASE_KEYS, 'height', 'width', 'sizingMode', 'maxWidth'])
+
+const SHELL_ERROR_KEYS = new Set([...SHELL_BASE_KEYS, 'error'])
+const SHELL_FATAL_KEYS = new Set([...SHELL_BASE_KEYS, 'reason', 'challenge'])
+const SHELL_EMBED_ERROR_KEYS = new Set(['message', 'type'])
+
+const SHELL_MESSAGE_KEYS = new Set([
+  ...SHELL_READY_KEYS,
+  ...SHELL_RESIZE_KEYS,
+  ...SHELL_ERROR_KEYS,
+  ...SHELL_FATAL_KEYS,
+])
+
+const isDimension = (value: unknown): value is number => {
+  return typeof value === 'number'
+    && Number.isInteger(value)
+    && value >= MIN_DIMENSION
+    && value <= MAX_DIMENSION
+}
+
+const isSizingMode = (value: unknown): value is SizingMode => {
+  return value === 'intrinsic'
+    || value === 'fixed-ratio'
+    || value === 'dynamic'
+    || value === 'fallback'
+}
+
+/** Whether `value` is a safe integer of at least `minimum`. */
+const isWholeFrom = (value: unknown, minimum: number): value is number => (
+  typeof value === 'number' && Number.isSafeInteger(value) && value >= minimum
+)
+
+/** Whether a width cap is absent, or a dimension the frame's sizing mode allows a cap for. */
+const isLawfulWidthCap = (maxWidth: unknown, sizingMode: SizingMode): boolean => {
+  if (typeof maxWidth === 'undefined') {
+    return true
+  }
+
+  return isDimension(maxWidth) && allowsWidthCap(sizingMode)
+}
+
+/**
+ * Whether an envelope's session id is a canonical uuid, its sequence number is from 1 and its
+ * timestamp is not negative. Only the shape is checked here; `init` compares the session and the
+ * order with the live connection.
+ */
+const hasShellSequence = (value: Record<string, unknown>): boolean => {
+  if (!isCanonicalSessionId(value.sessionId)) {
+    return false
+  }
+
+  return isWholeFrom(value.seq, 1) && isWholeFrom(value.ts, 0)
+}
+
+/** Whether a `shell:ready` envelope's own fields hold: challenge, frame url, aspect and sizing. */
+const isReadyEnvelope = (value: Record<string, unknown>): boolean => {
+  if (!isExactOwnDataObject(value, SHELL_READY_KEYS) || !isCanonicalSessionId(value.challenge)) {
+    return false
+  }
+
+  if (typeof value.frameUrl !== 'string' || !parseShellFrameUrl(value.frameUrl)) {
+    return false
+  }
+
+  if (!isDimension(value.initialWidth) || !isDimension(value.initialHeight)) {
+    return false
+  }
+
+  if (!validateAspectRatio({ width: value.initialWidth, height: value.initialHeight }).valid) {
+    return false
+  }
+
+  return isSizingMode(value.sizingMode) && isLawfulWidthCap(value.maxWidth, value.sizingMode)
+}
+
+/** Whether a `shell:embed-resize` envelope's own fields hold: its measurement and sizing. */
+const isResizeEnvelope = (value: Record<string, unknown>): boolean => {
+  if (!isExactOwnDataObject(value, SHELL_RESIZE_KEYS)) {
+    return false
+  }
+
+  if (!isDimension(value.height) || !isDimension(value.width)) {
+    return false
+  }
+
+  if (!validateAspectRatio({ width: value.width, height: value.height }).valid) {
+    return false
+  }
+
+  return isSizingMode(value.sizingMode) && isLawfulWidthCap(value.maxWidth, value.sizingMode)
+}
+
+/** Whether a `shell:embed-error` envelope carries one of the two content errors a shell reports. */
+const isErrorEnvelope = (value: Record<string, unknown>): boolean => {
+  if (
+    !isExactOwnDataObject(value, SHELL_ERROR_KEYS)
+      || !isExactOwnDataObject(value.error, SHELL_EMBED_ERROR_KEYS)
+  ) {
+    return false
+  }
+
+  const error = value.error
+  const isRuntimeError = error.message === 'embed_runtime_error' && error.type === 'error'
+
+  const isSuppressedError = error.message === 'errors_suppressed'
+    && error.type === 'errors_suppressed'
+
+  return isRuntimeError || isSuppressedError
+}
+
+/** Whether a `shell:fatal` envelope names a stable reason, and a canonical challenge if any. */
+const isFatalEnvelope = (value: Record<string, unknown>): boolean => {
+  if (!isExactOwnDataObject(value, SHELL_FATAL_KEYS)) {
+    return false
+  }
+
+  if (typeof value.reason !== 'string' || !FATAL_REASON_PATTERN.test(value.reason)) {
+    return false
+  }
+
+  return typeof value.challenge === 'undefined' || isCanonicalSessionId(value.challenge)
+}
+
+/** Whether `value` is exactly one of the shell's envelopes, with every field in its contract. */
+export const isShellMessage = (value: unknown): value is ShellMessage => {
+  if (!isExactOwnDataObject(value, SHELL_MESSAGE_KEYS)) {
+    return false
+  }
+
+  if (value.source !== SHELL_SOURCE || typeof value.type !== 'string' || !hasShellSequence(value)) {
+    return false
+  }
+
+  if (value.type === 'shell:ready') {
+    return isReadyEnvelope(value)
+  }
+
+  if (value.type === 'shell:embed-resize') {
+    return isResizeEnvelope(value)
+  }
+
+  if (value.type === 'shell:embed-error') {
+    return isErrorEnvelope(value)
+  }
+
+  return value.type === FATAL_TYPE && isFatalEnvelope(value)
+}

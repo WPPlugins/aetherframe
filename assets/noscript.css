@@ -1,0 +1,4 @@
+/* readers without javascript get the link only: the frame has no address until the runtime mounts it */
+.aetherframe-native iframe[data-aef-src]:not([src]) {
+  display: none;
+}

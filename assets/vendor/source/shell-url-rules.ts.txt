@@ -1,0 +1,47 @@
+/**
+ * The spelling, path and transport rules a shell permalink meets before `parseShellFrameUrl` reads
+ * it. No package entry exports this module.
+ */
+
+/** The permalink path: a six-character base62 code, optionally followed by a four-character revision. */
+export const CANONICAL_SHELL_PATH_PATTERN = /^\/[\da-z]{6}(?:\+[\da-z]{4})?$/i
+
+// raw c0 controls are rejected before url parsing, which would strip them without a trace
+/** Raw characters and authority userinfo that never appear in an issued permalink. */
+// eslint-disable-next-line no-control-regex
+export const UNSAFE_RAW_SHELL_URL_PATTERN = /^(?:https?:)?\/\/[^/?#]*@|[\u0000- \u007f"'<>`\\]/i
+
+/** the project's own local development hosts, served over mdns */
+const PROJECT_LOCAL_MDNS_HOSTS = new Set(['aef.local', 'aetherframe.local'])
+
+const isExplicitLoopbackHostname = (hostname: string): boolean => {
+  return hostname === 'localhost'
+    || hostname === '127.0.0.1'
+    || hostname === '[::1]'
+    || hostname === '::1'
+}
+
+const isProjectLocalMdnsHostname = (hostname: string): boolean => {
+  return PROJECT_LOCAL_MDNS_HOSTS.has(hostname.toLowerCase())
+}
+
+/**
+ * Whether a shell url may use cleartext http: always for an explicit loopback host, and for the
+ * project's mdns hosts only while the page itself runs on loopback or one of them, which is local
+ * development.
+ */
+export const hasAllowedCleartextShellTransport = (
+  targetHostname: string,
+  runtimeHostname: string | null
+): boolean => {
+  if (isExplicitLoopbackHostname(targetHostname)) {
+    return true
+  }
+
+  return isProjectLocalMdnsHostname(targetHostname)
+    && runtimeHostname !== null
+    && (
+      isExplicitLoopbackHostname(runtimeHostname)
+        || isProjectLocalMdnsHostname(runtimeHostname)
+    )
+}

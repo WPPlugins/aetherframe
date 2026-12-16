@@ -1,0 +1,121 @@
+/**
+ * A lazily started frame: whether its markup asks the browser to defer loading it, whether the
+ * browser still holds it at its initial document, and the viewport observation that starts work
+ * on it.
+ */
+
+/** The URL of the same-origin document a frame holds before its first navigation commits. */
+const INITIAL_DOCUMENT_URL = 'about:blank'
+
+/** Whether the frame's markup asks the browser to defer loading it (`loading="lazy"`). */
+export const declaresLazyLoading = (iframe: HTMLIFrameElement): boolean => {
+  const loading = iframe.getAttribute('loading')
+
+  if (loading === null) {
+    return false
+  }
+
+  return loading.toLowerCase() === 'lazy'
+}
+
+/**
+ * Whether the browser may still be deferring a `loading="lazy"` frame: its navigation has only just
+ * been started (`mount` assigned its `src`, so any committed document predates it), or it holds its
+ * initial `about:blank`. A shell document that already committed is cross-origin, so the frame
+ * exposes no content document, or, on a trusted local origin, one with the shell's own url.
+ */
+export const awaitsLazyNavigation = (
+  iframe: HTMLIFrameElement,
+  navigationJustStarted: boolean
+): boolean => {
+  if (!declaresLazyLoading(iframe)) {
+    return false
+  }
+
+  if (navigationJustStarted) {
+    return true
+  }
+
+  const document = iframe.contentDocument
+
+  if (document === null) {
+    return false
+  }
+
+  return document.URL === INITIAL_DOCUMENT_URL
+}
+
+/**
+ * Whether the frame still holds a document an earlier navigation committed, rather than its initial
+ * `about:blank`. Read while a new navigation is pending, so the document it sees predates it: a
+ * cross-origin one exposes no content document.
+ */
+export const holdsCommittedDocument = (iframe: HTMLIFrameElement): boolean => {
+  const document = iframe.contentDocument
+
+  if (document === null) {
+    return true
+  }
+
+  return document.URL !== INITIAL_DOCUMENT_URL
+}
+
+/** How far a bound frame's navigation has come when its handshake starts. */
+export interface NavigationProgress {
+  /** a load event has fired since the frame was bound */
+  readonly initialNavigationLoaded: boolean
+  /** `mount` started this navigation over a frame that still holds an earlier, live document */
+  readonly replacesLiveDocument: boolean
+  /** the browser is loading the frame: it was never deferred, or it loaded or entered the viewport */
+  readonly navigationUnderway: boolean
+}
+
+/**
+ * Whether the handshake must wait for a load before it probes. A navigation that replaces a live
+ * document waits for the new document's load, because the earlier shell document could take a
+ * probe and answer it. A frame that holds only its initial document drops a probe addressed to the
+ * shell origin, so it probes once the browser is loading it, at once unless the browser defers it.
+ * Otherwise it never waits for the shell's load: that load waits for the capsule and the provider
+ * content inside it, the shell answers long before, and waiting would spend the handshake deadline
+ * on provider content.
+ */
+export const probeWaitsForNavigation = (progress: NavigationProgress): boolean => {
+  if (progress.initialNavigationLoaded) {
+    return false
+  }
+
+  if (progress.replacesLiveDocument) {
+    return true
+  }
+
+  return !progress.navigationUnderway
+}
+
+/**
+ * Observes `target` against the viewport grown by `rootMargin` and calls `onIntersect` once, when
+ * it first intersects, then stops observing. Throws when the platform refuses the observer.
+ */
+export const observeFirstIntersection = (
+  target: Element,
+  rootMargin: string,
+  onIntersect: () => void
+): IntersectionObserver => {
+  const observer = new IntersectionObserver(
+    (entries) => {
+      const intersects = entries.some((entry) => entry.isIntersecting)
+
+      if (!intersects) {
+        return
+      }
+
+      observer.disconnect()
+      onIntersect()
+    },
+
+    { rootMargin }
+  )
+
+  observer.observe(target)
+
+  return observer
+}

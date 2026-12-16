@@ -1,0 +1,16 @@
+/**
+ * Calling publisher code from the SDK. A callback is read from the options when it fires, inside the
+ * same guard as the call, so a getter that throws is contained like a callback that throws; it is
+ * called detached from the options object. Nothing a publisher callback does blocks the SDK.
+ */
+
+/** Reads one publisher callback and calls it with `value`; an absent or throwing one is ignored. */
+export function callHost<T>(read: () => ((value: T) => void) | undefined, value: NoInfer<T>): void {
+  try {
+    const callback = read()
+
+    callback?.(value)
+  } catch {
+    // publisher code never blocks the sdk
+  }
+}

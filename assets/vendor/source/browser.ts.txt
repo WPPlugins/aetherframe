@@ -1,0 +1,87 @@
+// the `aetherframe/browser` entry and the source of the script-tag bundle: the page-side bindings
+// and protocol constants, without the crash document. its types are type-only exports, which the
+// bundle never carries.
+import type { AspectRatio, AspectRatioValidation } from './protocol'
+
+import type {
+  ConnectionState,
+  ContentErrorEvent,
+  EmbedRuntimeErrorEvent,
+  ErrorsSuppressedEvent,
+  FatalErrorEvent,
+  FrameErrorEvent,
+  HostInstance,
+  InitOptions,
+  LazyOption,
+  ReadyEvent,
+  ResizeEvent,
+  SizingMode,
+} from './types'
+
+import { init } from './init'
+import { mount } from './mount'
+
+import {
+  COMMIT,
+  HOST_SOURCE,
+  MAX_ASPECT_RATIO_FACTOR,
+  MAX_DIMENSION,
+  MIN_DIMENSION,
+  SHELL_SOURCE,
+  VERSION,
+  parseAspectRatioFromSrc,
+  validateAspectRatio,
+} from './protocol'
+
+export {
+  VERSION,
+  COMMIT,
+  SHELL_SOURCE,
+  HOST_SOURCE,
+  MIN_DIMENSION,
+  MAX_DIMENSION,
+  MAX_ASPECT_RATIO_FACTOR,
+  init,
+  mount,
+  validateAspectRatio,
+  parseAspectRatioFromSrc,
+}
+
+export type {
+  AspectRatio,
+  AspectRatioValidation,
+  ConnectionState,
+  ContentErrorEvent,
+  EmbedRuntimeErrorEvent,
+  ErrorsSuppressedEvent,
+  FatalErrorEvent,
+  FrameErrorEvent,
+  HostInstance,
+  InitOptions,
+  LazyOption,
+  ReadyEvent,
+  ResizeEvent,
+  SizingMode,
+}
+
+/** The global `aetherframe` the script-tag bundle defines: this entry's exports, by name. */
+export interface BrowserGlobal {
+  init: typeof init
+  mount: typeof mount
+  VERSION: typeof VERSION
+  COMMIT: typeof COMMIT
+  SHELL_SOURCE: typeof SHELL_SOURCE
+  HOST_SOURCE: typeof HOST_SOURCE
+  MIN_DIMENSION: typeof MIN_DIMENSION
+  MAX_DIMENSION: typeof MAX_DIMENSION
+  MAX_ASPECT_RATIO_FACTOR: typeof MAX_ASPECT_RATIO_FACTOR
+  validateAspectRatio: typeof validateAspectRatio
+  parseAspectRatioFromSrc: typeof parseAspectRatioFromSrc
+}
+
+declare global {
+  /** `window.aetherframe`, which the script-tag bundle defines */
+  interface Window {
+    aetherframe?: BrowserGlobal
+  }
+}

@@ -1,0 +1,79 @@
+/**
+ * Watching a frame's rendered width for the host-side rescale: a `ResizeObserver` on the iframe,
+ * or the window's resize events where the observer is missing or throws, coalesced to one call per
+ * animation frame. The watch owns its observer, its pending frame and its fallback listener, so
+ * stopping it releases all three and nothing it started outlives a fatal or a `destroy`.
+ */
+
+/** One frame's width watch; starting a running watch and stopping a stopped one do nothing. */
+export interface WidthWatch {
+  readonly start: () => void
+  readonly stop: () => void
+}
+
+/** A width watch on `iframe` that calls `onWidthChange` at most once per animation frame. */
+export function createWidthWatch(
+  iframe: HTMLIFrameElement,
+  onWidthChange: () => void,
+  log: (...args: unknown[]) => void
+): WidthWatch {
+  let observer: ResizeObserver | null = null
+  let frameId: number | null = null
+  let windowFallbackAttached = false
+
+  const schedule = (): void => {
+    if (frameId !== null) {
+      return
+    }
+
+    frameId = requestAnimationFrame(() => {
+      frameId = null
+      onWidthChange()
+    })
+  }
+
+  const stop = (): void => {
+    if (observer) {
+      observer.disconnect()
+    }
+
+    observer = null
+
+    if (frameId !== null) {
+      cancelAnimationFrame(frameId)
+      frameId = null
+    }
+
+    if (windowFallbackAttached) {
+      window.removeEventListener('resize', schedule)
+      windowFallbackAttached = false
+    }
+  }
+
+  const start = (): void => {
+    if (observer || windowFallbackAttached) {
+      return
+    }
+
+    if (typeof ResizeObserver !== 'undefined') {
+      try {
+        observer = new ResizeObserver(schedule)
+        observer.observe(iframe)
+
+        return
+      } catch {
+        if (observer) {
+          observer.disconnect()
+        }
+
+        observer = null
+        log('ResizeObserver failed; falling back to window resize events')
+      }
+    }
+
+    window.addEventListener('resize', schedule)
+    windowFallbackAttached = true
+  }
+
+  return { start, stop }
+}

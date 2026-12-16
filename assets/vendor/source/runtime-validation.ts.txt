@@ -1,0 +1,134 @@
+/**
+ * Accepts only a plain/null-prototype object made of enumerable own data
+ * properties whose string keys are in the declared contract.
+ *
+ * This deliberately rejects class instances, custom prototypes, accessors,
+ * symbols, and non-enumerable fields. Public runtime contracts must not learn
+ * behavior from prototype inheritance or execute getters while validating.
+ */
+export const isExactOwnDataObject = (
+  value: unknown,
+  allowedKeys: ReadonlySet<string>
+): value is Record<string, unknown> => {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return false
+  }
+
+  try {
+    const prototype: unknown = Object.getPrototypeOf(value)
+
+    if (prototype !== Object.prototype && prototype !== null) {
+      return false
+    }
+
+    for (const key of Reflect.ownKeys(value)) {
+      if (typeof key !== 'string' || !allowedKeys.has(key)) {
+        return false
+      }
+
+      const descriptor = Object.getOwnPropertyDescriptor(value, key)
+
+      if (!descriptor || !descriptor.enumerable || !('value' in descriptor)) {
+        return false
+      }
+    }
+
+    // do not read a polluted Object.prototype value as an optional field.
+    for (const key of allowedKeys) {
+      if (!Object.prototype.hasOwnProperty.call(value, key) && key in value) {
+        return false
+      }
+    }
+
+    return true
+  } catch {
+    // proxies with throwing reflection traps are not stable public inputs.
+    return false
+  }
+}
+
+/**
+ * Whether `value` holds between `min` and `max` Unicode code points, the unit the server's schemas
+ * bound text in: an astral character such as an emoji is one code point and two UTF-16 units.
+ */
+export const hasCodePointLengthWithin = (value: string, min: number, max: number): boolean => {
+  let length = 0
+
+  for (const _codePoint of value) {
+    length += 1
+
+    if (length > max) {
+      return false
+    }
+  }
+
+  return length >= min
+}
+
+/** Whether `code` lies in the inclusive range from `low` to `high`. */
+const isCodeWithin = (code: number, low: number, high: number): boolean => {
+  return code >= low && code <= high
+}
+
+/** Whether a code unit is a control character, a line or paragraph separator, or a bidi control. */
+const isUnsafeTextCode = (code: number): boolean => {
+  if (code < 0x20 || isCodeWithin(code, 0x7f, 0x9f)) {
+    return true
+  }
+
+  if (code === 0x2028 || code === 0x2029) {
+    return true
+  }
+
+  return isCodeWithin(code, 0x202a, 0x202e) || isCodeWithin(code, 0x2066, 0x2069)
+}
+
+/**
+ * Whether `value` holds a control character, a line or paragraph separator, or a bidi control: text
+ * that could break a log line or reorder what a reader sees.
+ */
+export const hasUnsafeTextCharacters = (value: string): boolean => {
+  for (const character of value) {
+    if (isUnsafeTextCode(character.charCodeAt(0))) {
+      return true
+    }
+  }
+
+  return false
+}
+
+/**
+ * Accepts a plain/null-prototype object made of enumerable own data properties with string keys,
+ * whatever those keys are. For bodies whose contract grows additively, read only the fields the
+ * caller knows; the same reflection rules as {@link isExactOwnDataObject} apply.
+ */
+export const isOwnDataObject = (value: unknown): value is Record<string, unknown> => {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return false
+  }
+
+  try {
+    const prototype: unknown = Object.getPrototypeOf(value)
+
+    if (prototype !== Object.prototype && prototype !== null) {
+      return false
+    }
+
+    for (const key of Reflect.ownKeys(value)) {
+      if (typeof key !== 'string') {
+        return false
+      }
+
+      const descriptor = Object.getOwnPropertyDescriptor(value, key)
+
+      if (!descriptor || !descriptor.enumerable || !('value' in descriptor)) {
+        return false
+      }
+    }
+
+    return true
+  } catch {
+    // proxies with throwing reflection traps are not stable public inputs.
+    return false
+  }
+}

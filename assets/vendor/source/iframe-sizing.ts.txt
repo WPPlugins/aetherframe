@@ -1,0 +1,291 @@
+import type { ResizeEvent, SizingMode } from './types'
+
+import { MAX_DIMENSION, MIN_DIMENSION, allowsWidthCap } from './protocol'
+
+/**
+ * The host iframe's box: reading its rendered width and applying the aspect hint and the shell's
+ * measurements to its inline style. Each function reads or writes only the iframe it is given.
+ */
+
+/** The inline style properties the SDK writes, and so restores on teardown. */
+const SDK_OWNED_STYLE_PROPERTIES = [
+  'aspect-ratio',
+  'display',
+  'height',
+  'margin-top',
+  'margin-right',
+  'margin-bottom',
+  'margin-left',
+  'max-width',
+  'width',
+] as const
+
+/**
+ * Snapshots the iframe's inline values for the properties the SDK owns and answers the function that
+ * puts them back.
+ */
+export const captureOwnedInlineStyles = (iframe: HTMLIFrameElement): (() => void) => {
+  const originals = new Map(SDK_OWNED_STYLE_PROPERTIES.map((property) => [
+    property,
+
+    {
+      value: iframe.style.getPropertyValue(property),
+      priority: iframe.style.getPropertyPriority(property),
+    },
+  ] as const))
+
+  return () => {
+    iframe.style.removeProperty('margin')
+
+    for (const [property, original] of originals) {
+      if (original.value) {
+        iframe.style.setProperty(property, original.value, original.priority)
+      } else {
+        iframe.style.removeProperty(property)
+      }
+    }
+  }
+}
+
+export interface AspectDimensions {
+  width: number
+  height: number
+}
+
+/** A measurement being assembled before it is frozen and published as a `ResizeEvent`. */
+export interface MeasurementDraft {
+  height: number
+  width: number
+  hint?: true
+  sizingMode?: SizingMode
+  maxWidth?: number
+}
+
+/** A positive finite reading of `value`; null for anything else. */
+const readPositiveNumber = (value: unknown): number | null => {
+  const numeric = Number(value)
+
+  return Number.isFinite(numeric) && numeric > 0 ? numeric : null
+}
+
+/** The iframe's rendered width from the first box metric that reads positive, else `fallbackWidth`. */
+const resolveRenderedIframeWidth = (iframe: HTMLIFrameElement, fallbackWidth: number): number => {
+  const rectWidth = readPositiveNumber(iframe.getBoundingClientRect().width)
+
+  if (rectWidth) {
+    return rectWidth
+  }
+
+  const clientWidth = readPositiveNumber(iframe.clientWidth)
+
+  if (clientWidth) {
+    return clientWidth
+  }
+
+  const offsetWidth = readPositiveNumber(iframe.offsetWidth)
+
+  if (offsetWidth) {
+    return offsetWidth
+  }
+
+  return fallbackWidth
+}
+
+/** The initial aspect scaled to the iframe's rendered width, within the dimension bounds. */
+export const scaleInitialAspectHint = (
+  iframe: HTMLIFrameElement,
+  aspect: AspectDimensions,
+  maxWidth?: number
+): MeasurementDraft => {
+  const uncappedRenderedWidth = resolveRenderedIframeWidth(iframe, aspect.width)
+
+  const cappedRenderedWidth = typeof maxWidth === 'number'
+    ? Math.min(uncappedRenderedWidth, maxWidth)
+    : uncappedRenderedWidth
+
+  const renderedWidth = Math.min(MAX_DIMENSION, Math.max(MIN_DIMENSION, Math.round(cappedRenderedWidth)))
+
+  const renderedHeight = Math.min(
+    MAX_DIMENSION,
+
+    Math.max(MIN_DIMENSION, Math.round((renderedWidth * aspect.height) / aspect.width))
+  )
+
+  return { height: renderedHeight, width: renderedWidth, hint: true }
+}
+
+/** Reserves the iframe's box at the initial aspect before the shell's first measurement. */
+export const applyInitialAspectToIframe = (
+  iframe: HTMLIFrameElement,
+  aspect: AspectDimensions,
+  maxWidth?: number
+): void => {
+  // reserve the aspect ratio. width-capped frames (intrinsic providers such as
+  // instagram and x, capped gifs) cap at `maxWidth` and center; a capped embed
+  // stretched to full container width would overshoot its reserved height. when
+  // maxWidth is unknown (src-only hint), leave any inline max-width / margin
+  // intact rather than clearing it. real measurements set max-width via applyResizeToIframe.
+  iframe.style.aspectRatio = `${aspect.width} / ${aspect.height}`
+  iframe.style.width = '100%'
+  iframe.style.height = 'auto'
+  iframe.style.display = 'block'
+
+  if (typeof maxWidth === 'number' && Number.isFinite(maxWidth) && maxWidth > 0) {
+    iframe.style.maxWidth = `${maxWidth}px`
+    iframe.style.margin = '0 auto'
+  }
+}
+
+/**
+ * `previous` rescaled to `aspect` at the iframe's rendered width: still a hint if it was one, and
+ * keeping its sizing mode and its width cap, which also bounds the rescaled width.
+ */
+export const rescaleMeasurement = (
+  iframe: HTMLIFrameElement,
+  aspect: AspectDimensions,
+  previous: ResizeEvent
+): ResizeEvent => {
+  const scaled = scaleInitialAspectHint(iframe, aspect, previous.maxWidth)
+  const draft: MeasurementDraft = { height: scaled.height, width: scaled.width }
+
+  if (previous.hint) {
+    draft.hint = true
+  }
+
+  if (previous.sizingMode) {
+    draft.sizingMode = previous.sizingMode
+  }
+
+  if (previous.maxWidth) {
+    draft.maxWidth = previous.maxWidth
+  }
+
+  return Object.freeze(draft)
+}
+
+/** Whether two measurements publish the same size, kind, sizing mode and width cap. */
+export const isSameMeasurement = (left: ResizeEvent, right: ResizeEvent): boolean => {
+  return left.height === right.height
+    && left.width === right.width
+    && left.hint === right.hint
+    && left.sizingMode === right.sizingMode
+    && left.maxWidth === right.maxWidth
+}
+
+/** Applies one shell measurement to the iframe's inline box. */
+export const applyResizeToIframe = (iframe: HTMLIFrameElement, event: ResizeEvent): void => {
+  if (!event.hint) {
+    iframe.style.aspectRatio = ''
+  }
+
+  iframe.style.height = `${event.height}px`
+
+  const isKnownMode = allowsWidthCap(event.sizingMode)
+    || event.sizingMode === 'dynamic'
+    || event.sizingMode === 'fallback'
+
+  if (allowsWidthCap(event.sizingMode) && event.maxWidth) {
+    iframe.style.maxWidth = `${event.maxWidth}px`
+    iframe.style.width = '100%'
+    iframe.style.margin = '0 auto'
+    iframe.style.display = 'block'
+  } else if (isKnownMode) {
+    iframe.style.width = '100%'
+    iframe.style.maxWidth = ''
+    iframe.style.margin = ''
+  }
+}
+
+/**
+ * The SDK's sizes for the iframe, through a hold the host can set. A size is applied to the box and
+ * reported to the host together, so a report never names a size the box does not have. While the
+ * box is held, nothing is applied or reported: the latest hint's reservation and the latest size
+ * are kept, and the release applies them and reports that size once.
+ */
+export interface SizingGate {
+  /** reserves the box at a hint's aspect and reports the hint */
+  hint: (event: ResizeEvent, aspect: AspectDimensions, maxWidth?: number) => void
+  /** sizes the box to a measurement and reports it; a rescaled hint, which the box's aspect ratio already follows, is only reported */
+  resize: (event: ResizeEvent) => void
+  /** holds every later size; the box keeps the size it has */
+  hold: () => void
+  /** applies what the hold kept and reports the latest size, then lets every later one through */
+  release: () => void
+  /** the latest size applied and reported: null before one, and while a hold from the start has applied none */
+  readonly reported: ResizeEvent | null
+}
+
+/** The gate for `iframe`, held from the start when `held` says so, reporting through `report`. */
+export const createSizingGate = (
+  iframe: HTMLIFrameElement,
+  held: boolean,
+  report: (event: ResizeEvent) => void
+): SizingGate => {
+  let holding = held
+  let reported: ResizeEvent | null = null
+  let keptReservation: (() => void) | undefined
+  let keptEvent: ResizeEvent | undefined
+
+  const apply = (event: ResizeEvent): void => {
+    if (!event.hint) {
+      applyResizeToIframe(iframe, event)
+    }
+
+    reported = event
+    report(event)
+  }
+
+  const accept = (event: ResizeEvent): void => {
+    if (holding) {
+      keptEvent = event
+
+      return
+    }
+
+    apply(event)
+  }
+
+  return {
+    hint(event, aspect, maxWidth) {
+      const reserve = () => {
+        applyInitialAspectToIframe(iframe, aspect, maxWidth)
+      }
+
+      if (holding) {
+        keptReservation = reserve
+      } else {
+        reserve()
+      }
+
+      accept(event)
+    },
+
+    resize: accept,
+
+    hold() {
+      holding = true
+    },
+
+    release() {
+      const reservation = keptReservation
+      const event = keptEvent
+
+      holding = false
+      keptReservation = undefined
+      keptEvent = undefined
+
+      // the hint's reservation first: a measurement kept after it replaces its size
+      if (reservation) {
+        reservation()
+      }
+
+      if (event) {
+        apply(event)
+      }
+    },
+
+    get reported() {
+      return reported
+    },
+  }
+}

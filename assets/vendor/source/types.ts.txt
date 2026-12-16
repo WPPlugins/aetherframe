@@ -1,0 +1,191 @@
+/**
+ * Public types for the host-side SDK.
+ *
+ * Every name here is part of the package's typed surface — adding,
+ * renaming, or repurposing fields is a public-API change for consumer
+ * apps.
+ */
+
+/**
+ * Connection lifecycle state.
+ *
+ * ```
+ * idle -> handshaking -> connected
+ *              ^           |
+ *              |-- reload -|
+ *
+ * Any non-destroyed state can transition to destroyed.
+ * ```
+ */
+export type ConnectionState =
+  | 'idle'
+  | 'handshaking'
+  | 'connected'
+  | 'destroyed'
+
+/** Data emitted when the shell frame signals readiness. */
+export interface ReadyEvent {
+  /** The shell frame's origin, the only one the handshake accepts messages from. */
+  readonly origin: string
+  /**
+   * The aspect ratio the permalink's `w` and `h` state, which the server signed. Set on the first
+   * `shell:ready`, so the page can reserve the frame's shape before the first measurement arrives.
+   */
+  readonly initialAspect?: Readonly<{ width: number, height: number }>
+}
+
+/**
+ * How the provider sizes its content, and so how the SDK sizes the iframe from each measurement:
+ *
+ * - `fixed-ratio`: a fixed aspect ratio, such as 16:9 video. The iframe fills its container's
+ *   width, up to `maxWidth` when the event names one.
+ * - `intrinsic`: a natural width, such as an instagram post. The iframe is capped at `maxWidth`
+ *   and centred.
+ * - `dynamic`: the provider sets the height as it renders. The iframe fills the width.
+ * - `fallback`: the provider states no sizing. The iframe fills the width.
+ *
+ * In every mode the iframe takes the measured height.
+ */
+export type SizingMode =
+  | 'intrinsic'
+  | 'fixed-ratio'
+  | 'dynamic'
+  | 'fallback'
+
+/** Dimension update from the embedded content. */
+export interface ResizeEvent {
+  /** The content's height in css pixels. */
+  readonly height: number
+  /** The content's width in css pixels. */
+  readonly width: number
+  /** How the provider sizes the content, when the shell states it. */
+  readonly sizingMode?: SizingMode
+  /** The widest the frame grows, in css pixels, for a mode that caps its width. */
+  readonly maxWidth?: number
+  /**
+   * `true` when this event is the synthetic initial aspect-ratio hint
+   * derived from the shell URL, not an observed measurement. Hosts can
+   * distinguish "first paint" from "real resize" without checking
+   * `state` separately.
+   */
+  readonly hint?: boolean
+}
+
+/** The embedded content threw or rejected; its text never leaves the frame. */
+export interface EmbedRuntimeErrorEvent {
+  readonly message: 'embed_runtime_error'
+  readonly type: 'error'
+}
+
+/** The embedded content's errors reached their cap; later ones are dropped. */
+export interface ErrorsSuppressedEvent {
+  readonly message: 'errors_suppressed'
+  readonly type: 'errors_suppressed'
+}
+
+/** The iframe has been replaced with the static crash UI. */
+export interface FatalErrorEvent {
+  /** A readable line naming the reason, for logs. */
+  readonly message: string
+  /** Always `'fatal'`: the instance is destroyed. */
+  readonly type: 'fatal'
+  /** Machine-readable, bounded cascade reason. */
+  readonly reason: string
+}
+
+/** What the embedded content itself reports, as the shell forwards it. */
+export type ContentErrorEvent = EmbedRuntimeErrorEvent | ErrorsSuppressedEvent
+
+/**
+ * An error `onError` reports: the embedded content's own, as the shell forwards it, or the SDK's
+ * fatal teardown of the frame.
+ */
+export type FrameErrorEvent = ContentErrorEvent | FatalErrorEvent
+
+/** Lazy initialization: `true` for the default root margin, or an object naming one. */
+export type LazyOption = boolean | { rootMargin?: string }
+
+/**
+ * Configuration for `init` and `mount`.
+ *
+ * Before `init` is called, the iframe must already have `referrerPolicy="origin"` and an exact
+ * absolute permalink over HTTPS (or loopback HTTP for development). Set the referrer policy before
+ * assigning `src`: `init` reads the policy as it is at the call and cannot see which one the
+ * iframe navigated with. `mount` sets both itself, in that order.
+ */
+export interface InitOptions {
+  /**
+   * Called each time a shell document completes the handshake: once after the
+   * frame first connects, and again whenever the shell document is replaced
+   * (a reload or re-navigation of the iframe) and re-authorized. The same
+   * document never triggers it twice. Work that must run once per mount
+   * belongs outside this callback.
+   */
+  onReady?: (event: ReadyEvent) => void
+  /**
+   * Called with the permalink's aspect hint (`hint: true`) once the binding starts, then with each
+   * measurement the shell reports, and again whenever a change in the iframe's width rescales the
+   * hint or a fixed-ratio measurement. Each call names the size the SDK has just applied, so while
+   * the size is held it is not called, and the release reports the latest size once.
+   */
+  onResize?: (event: ResizeEvent) => void
+  /** Called when the embedded content reports an error. */
+  onError?: (event: FrameErrorEvent) => void
+  /** Called for every connection lifecycle transition. */
+  onStateChange?: (state: ConnectionState) => void
+  /**
+   * Defer initialization until the iframe enters the viewport.
+   *
+   * Pass `true` for a 200 px root margin, or an object to customise it. An iframe with
+   * `loading="lazy"` starts lazily whatever this says, at the margin named here or the default
+   * one, and its handshake deadline runs only once the browser is loading it.
+   */
+  lazy?: LazyOption
+  /** Enable `[aetherframe]` debug logging to the console. */
+  debug?: boolean
+  /**
+   * Hold the iframe's size from the start: the SDK applies and reports none, so the iframe keeps
+   * the size the page's stylesheet gives it, `onResize` stays silent and `measurement` stays null,
+   * until {@link HostInstance.releaseResize} applies the latest size and reports it once.
+   */
+  holdResize?: boolean
+}
+
+/** The handle `init` and `mount` return for one bound frame. */
+export interface HostInstance {
+  /** The shell-frame origin bound from the iframe source at initialization. */
+  readonly origin: string
+  /** Current connection lifecycle state. */
+  readonly state: ConnectionState
+  /** Shorthand for `state === 'connected'`. */
+  readonly connected: boolean
+  /**
+   * The latest size applied to the iframe: the permalink's aspect hint (`hint: true`) until the
+   * shell's first measurement. `init` accepts only a permalink with valid dimensions and applies
+   * the hint before it returns, so only a frame held from the start holds `null` here, until its
+   * release. A hold keeps the size the box had.
+   */
+  readonly measurement: ResizeEvent | null
+  /**
+   * Let the shell load the provider when the frame holds it behind its consent screen. Call it
+   * once the page has the viewer's consent; it applies now and to every later connection of
+   * this frame. A frame without a consent screen ignores it.
+   */
+  grantConsent(): void
+  /**
+   * Hold the iframe's size: later sizes are kept, neither applied nor reported, and the box keeps
+   * the size it has.
+   */
+  holdResize(): void
+  /**
+   * Apply the latest size kept during a hold and report it once to `onResize`, then apply every
+   * later size again. A frame that is not held ignores it.
+   */
+  releaseResize(): void
+  /**
+   * Unbinds the frame: stops the instance's listeners, observers and timers, restores the inline
+   * sizing styles the SDK set, frees the iframe for a new binding, and moves the state to
+   * `destroyed`. Later calls do nothing.
+   */
+  destroy(): void
+}

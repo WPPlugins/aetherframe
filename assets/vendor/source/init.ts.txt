@@ -1,0 +1,997 @@
+import type { AspectDimensions, MeasurementDraft } from './iframe-sizing'
+
+import type {
+  ShellErrorMessage,
+  ShellFatalMessage,
+  ShellMessage,
+  ShellReadyMessage,
+  ShellResizeMessage,
+} from './shell-message'
+
+import type {
+  ConnectionState,
+  ContentErrorEvent,
+  HostInstance,
+  InitOptions,
+  ResizeEvent,
+} from './types'
+
+import { renderFatalFrameErrorHtml } from './frame-error-document'
+import { frameIntegrityBreach, observeFrameIntegrity } from './frame-integrity'
+import { callHost } from './host-callback'
+
+import {
+  captureOwnedInlineStyles,
+  createSizingGate,
+  isSameMeasurement,
+  rescaleMeasurement,
+  scaleInitialAspectHint,
+} from './iframe-sizing'
+
+import { assertValidInitOptions, lazyRootMarginOf } from './init-options'
+
+import {
+  awaitsLazyNavigation,
+  declaresLazyLoading,
+  holdsCommittedDocument,
+  observeFirstIntersection,
+  probeWaitsForNavigation,
+} from './lazy-frame'
+
+import {
+  HOST_SOURCE,
+  parseAspectRatioFromSrc,
+  resolveShellOrigin,
+  validateAspectRatio,
+} from './protocol'
+
+import {
+  getRealmTransportRegistry,
+  registerShellTransport,
+  unregisterShellTransport,
+} from './realm-transport'
+
+import { createSecureSessionId } from './secure-session'
+import { FATAL_TYPE, isShellMessage } from './shell-message'
+import { createWidthWatch } from './width-watch'
+
+/**
+ * The host side of one shell iframe: probe and ready handshake, envelope acceptance, resizes, lazy
+ * start and teardown. Size (`files.implementation-loc`, 751–1000 band): one `bindFrame` closure owns
+ * the connection record (state, shell session and sequence, challenge, observers, timers) that every
+ * handler reads and the crash path tears down at once, so nothing outlives a fatal or a `destroy`.
+ * Splitting the handshake from the resizes would export those bindings as a shared mutable object
+ * and grow the browser bundle past its transfer ceiling. The parts with their own state, or none,
+ * live apart: `width-watch` owns the rescale's observer, frame and fallback listener,
+ * `frame-integrity` checks the posture and creates the observer whose handle this closure holds,
+ * `iframe-sizing` writes the box through the host's hold, `host-callback` guards publisher code,
+ * and `init-options`, `lazy-frame`, `realm-transport`, `secure-session` and `shell-message` hold
+ * the state-free rest.
+ */
+
+/** A timer handle on any host, as `setTimeout` returns it. */
+type AnyTimeout = ReturnType<typeof setTimeout>
+
+const HOST_PROBE_TYPE = 'host:probe'
+const HANDSHAKE_TIMEOUT_MS = 10_000
+const HOST_PROBE_RETRY_MS = 100
+
+interface AcceptedShellEnvelope {
+  deferUntilConnected: boolean
+  sessionChanged: boolean
+}
+
+/**
+ * Binds an iframe the page navigated itself: the session-bound `postMessage` handshake, resizes and
+ * error reporting, behind a frozen {@link HostInstance}.
+ *
+ * Setting `referrerPolicy="origin"` before navigation is the caller's job. `init` reads the policy
+ * as it is at the call and cannot see the one an earlier navigation used, and a page path that
+ * already reached the shell cannot be taken back. The declarative script, `mount` and the react
+ * bindings set it first.
+ *
+ * @param iframe an attached iframe with `referrerPolicy="origin"`, no `srcdoc`, and the exact
+ *   permalink the api returned as its `src`
+ * @param options the callbacks, the lazy start and the hold on the iframe's box
+ * @returns the bound frame's handle
+ * @throws when the iframe or an option breaks those rules
+ */
+export function init(
+  iframe: HTMLIFrameElement,
+  options?: InitOptions
+): HostInstance {
+  return bindFrame(iframe, options, false)
+}
+
+/**
+ * Bind one SDK instance to `iframe`. A `loading="lazy"` frame starts lazily whatever the options
+ * say; when the handshake probes the shell is `probeWaitsForNavigation`'s rule.
+ */
+export function bindFrame(
+  iframe: HTMLIFrameElement,
+  options: InitOptions | undefined,
+  isManagedNavigation: boolean
+): HostInstance {
+  if (!iframe || !(iframe instanceof HTMLIFrameElement)) {
+    throw new Error('aetherframe: init requires an HTMLIFrameElement')
+  }
+
+  assertValidInitOptions(options)
+
+  const lazyRootMargin = lazyRootMarginOf(options?.lazy)
+
+  if (iframe.referrerPolicy !== 'origin') {
+    throw new Error(
+      'aetherframe: init requires iframe referrerPolicy="origin"; set it before navigation'
+    )
+  }
+
+  if (iframe.hasAttribute('srcdoc')) {
+    throw new Error('aetherframe: init requires iframe srcdoc to be absent')
+  }
+
+  // state
+
+  let state: ConnectionState = 'idle'
+
+  const shellOrigin = resolveShellOrigin(iframe)
+
+  if (!shellOrigin) {
+    throw new Error(
+      'aetherframe: init requires an exact absolute shell permalink (HTTPS; trusted local HTTP allowed)'
+    )
+  }
+
+  // bind both the `WindowProxy` and the complete url at init time. comparing
+  // against these snapshots prevents an iframe navigation or remount from
+  // silently transferring the established trust to a different document.
+  const boundContentWindow = iframe.contentWindow
+
+  if (!boundContentWindow) {
+    throw new Error('aetherframe: init requires an attached iframe with a contentWindow')
+  }
+
+  const boundShellUrl = iframe.src
+  const realmTransportRegistry = getRealmTransportRegistry()
+
+  if (realmTransportRegistry.activeIframes.has(iframe)) {
+    throw new Error('aetherframe: iframe is already initialized')
+  }
+
+  realmTransportRegistry.activeIframes.add(iframe)
+
+  let iframeOwnershipReleased = false
+
+  const restoreOwnedInlineStyles = captureOwnedInlineStyles(iframe)
+
+  const reportSize = (event: ResizeEvent): void => {
+    callHost(() => options?.onResize, event)
+  }
+
+  // every size is applied to the box and reported together, through the hold the host can set
+  const sizing = createSizingGate(iframe, options?.holdResize === true, reportSize)
+
+  const releaseIframeOwnership = (): void => {
+    if (!iframeOwnershipReleased) {
+      realmTransportRegistry.activeIframes.delete(iframe)
+      iframeOwnershipReleased = true
+    }
+  }
+
+  let lastMeasurement: ResizeEvent | null = null
+  let initialAspect: Readonly<{ width: number, height: number }> | undefined
+  // the shape of the shell's last measurement, which a fixed-ratio rescale keeps without drift
+  let measuredAspect: AspectDimensions | undefined
+  let readyDispatched = false
+  let hostReadySent = false
+  let consentGranted = false
+
+  // the challenges this probe cycle sent (a fatal's absent one never among them), and the one
+  // host:ready answers
+  const issuedChallenges = new Set<string | undefined>()
+
+  let hostChallenge: string | null = null
+  let shellSessionId: string | null = null
+  let lastShellSeq = 0
+  // the shell can forward its first measurement after accepting host:ready
+  // but before its acknowledgement reaches this realm. retain only the latest
+  // validated envelope; it cannot affect layout until the connection commits.
+  let pendingHandshakeResize: ShellResizeMessage | null = null
+
+  // the start and viewport observers of a lazy frame
+  const lazyObservers: IntersectionObserver[] = []
+
+  let hostIntegrityObserver: MutationObserver | null = null
+  let handshakeTimeoutId: AnyTimeout | null = null
+  let hostProbeRetryId: AnyTimeout | null = null
+  let hostLoadListenerAttached = false
+  let awaitingReadyAfterLoad = false
+  let initialNavigationLoaded = false
+
+  // a frame the browser defers probes, and runs its deadline, once it loads or enters the viewport
+  const deferredByBrowser = awaitsLazyNavigation(iframe, isManagedNavigation)
+  const replacesLiveDocument = isManagedNavigation && holdsCommittedDocument(iframe)
+
+  let navigationUnderway = !deferredByBrowser
+
+  // logging
+
+  const isDebugEnabled = options?.debug === true
+
+  const log = (...args: unknown[]): void => {
+    if (!isDebugEnabled) {
+      return
+    }
+
+    try {
+      console.log('[aetherframe]', ...args)
+    } catch {
+      // a console that throws never blocks the sdk
+    }
+  }
+
+  const notifyStateChange = (nextState: ConnectionState): void => {
+    callHost(() => options?.onStateChange, nextState)
+  }
+
+  const transitionState = (nextState: ConnectionState): boolean => {
+    if (state === nextState) {
+      return true
+    }
+
+    state = nextState
+    notifyStateChange(nextState)
+
+    return state === nextState
+  }
+
+  // host to shell
+
+  const assertBoundFrameIntegrity = (): boolean => {
+    const breach = frameIntegrityBreach(iframe, boundShellUrl, boundContentWindow)
+
+    if (breach === null) {
+      return true
+    }
+
+    crashToErrorState(breach)
+
+    return false
+  }
+
+  const armHandshakeTimeout = (): void => {
+    // a frame the browser has not started loading is not late
+    if (!navigationUnderway) {
+      return
+    }
+
+    if (handshakeTimeoutId !== null) {
+      clearTimeout(handshakeTimeoutId)
+    }
+
+    handshakeTimeoutId = setTimeout(
+      () => {
+        handshakeTimeoutId = null
+
+        if (state !== 'destroyed' && awaitingReadyAfterLoad) {
+          crashToErrorState('handshake_timeout')
+        }
+      },
+
+      HANDSHAKE_TIMEOUT_MS
+    )
+  }
+
+  const cancelHostProbeRetry = (): void => {
+    if (hostProbeRetryId !== null) {
+      clearTimeout(hostProbeRetryId)
+      hostProbeRetryId = null
+    }
+  }
+
+  // every probe carries a fresh challenge, so the shell answers each delivered probe with a ready
+  // of its own and only a second ready echoing the challenge host:ready answered acknowledges it
+  const postHostProbe = (retry = false): void => {
+    if (state === 'destroyed' || !awaitingReadyAfterLoad || !assertBoundFrameIntegrity()) {
+      return
+    }
+
+    // the frame's initial about:blank drops a probe addressed to the shell origin and the browser
+    // logs the mismatch, so only a committed document gets a probe; the retry runs either way
+    if (holdsCommittedDocument(iframe)) {
+      let challenge: string
+
+      try {
+        challenge = createSecureSessionId()
+      } catch {
+        crashToErrorState('secure_random_unavailable')
+
+        return
+      }
+
+      issuedChallenges.add(challenge)
+
+      const logMessage = retry ? 'retrying host probe' : 'sending host probe'
+
+      log(logMessage, { shellOrigin })
+
+      try {
+        boundContentWindow.postMessage(
+          { source: HOST_SOURCE, type: HOST_PROBE_TYPE, challenge },
+          shellOrigin
+        )
+      } catch {
+        crashToErrorState('host_probe_failed')
+
+        return
+      }
+    }
+
+    cancelHostProbeRetry()
+
+    hostProbeRetryId = setTimeout(
+      () => {
+        hostProbeRetryId = null
+        postHostProbe(true)
+      },
+
+      HOST_PROBE_RETRY_MS
+    )
+  }
+
+  const sendHostProbe = (): void => {
+    if (state === 'destroyed') {
+      return
+    }
+
+    if (!assertBoundFrameIntegrity()) {
+      return
+    }
+
+    cancelHostProbeRetry()
+    pendingHandshakeResize = null
+    issuedChallenges.clear()
+    hostReadySent = false
+    awaitingReadyAfterLoad = true
+    armHandshakeTimeout()
+
+    postHostProbe()
+  }
+
+  // the shell reads consent only from a connected host, so an early grant waits for connection
+  const postConsent = (): void => {
+    if (!consentGranted || state !== 'connected') {
+      return
+    }
+
+    try {
+      boundContentWindow.postMessage({ source: HOST_SOURCE, type: 'host:consent' }, shellOrigin)
+    } catch {
+      crashToErrorState('host_consent_failed')
+    }
+  }
+
+  const sendHostReady = (): boolean => {
+    if (hostReadySent) {
+      return true
+    }
+
+    if (!shellSessionId || !hostChallenge || state === 'destroyed') {
+      return false
+    }
+
+    if (!assertBoundFrameIntegrity()) {
+      return false
+    }
+
+    log('sending session-bound host ready', { shellOrigin })
+
+    try {
+      boundContentWindow.postMessage(
+        {
+          source: HOST_SOURCE,
+          type: 'host:ready',
+          sessionId: shellSessionId,
+          challenge: hostChallenge,
+        },
+
+        shellOrigin
+      )
+
+      hostReadySent = true
+
+      return true
+    } catch {
+      crashToErrorState('host_ready_failed')
+
+      return false
+    }
+  }
+
+  // reloads, teardown and the fatal cascade
+
+  const handleIframeLoad = (): void => {
+    if (state === 'destroyed') {
+      return
+    }
+
+    initialNavigationLoaded = true
+    navigationUnderway = true
+
+    if (state === 'idle') {
+      return
+    }
+
+    if (!assertBoundFrameIntegrity()) {
+      return
+    }
+
+    // a `WindowProxy` remains stable when its document self-navigates, and a
+    // cross-origin child navigation does not update the parent's `src`
+    // attribute. every load therefore suspends the connected state and
+    // requires a fresh shell:ready before accepting data again. keeping the
+    // prior session/sequence lets the normal initial-load event re-probe the
+    // already-announced document without dispatching onReady twice.
+    transitionState('handshaking')
+    log('iframe document loaded; requiring shell re-authorization')
+    sendHostProbe()
+  }
+
+  const disconnectLazyObservers = (): void => {
+    for (const observer of lazyObservers.splice(0)) {
+      observer.disconnect()
+    }
+  }
+
+  const tearDownTransport = (restoreStyles = false): void => {
+    unregisterShellTransport(realmTransportRegistry, boundContentWindow, handleMessage)
+    disconnectLazyObservers()
+
+    if (hostIntegrityObserver) {
+      hostIntegrityObserver.disconnect()
+    }
+
+    hostIntegrityObserver = null
+    widthWatch.stop()
+
+    if (handshakeTimeoutId !== null) {
+      clearTimeout(handshakeTimeoutId)
+      handshakeTimeoutId = null
+    }
+
+    cancelHostProbeRetry()
+    pendingHandshakeResize = null
+
+    if (hostLoadListenerAttached) {
+      iframe.removeEventListener('load', handleIframeLoad)
+      hostLoadListenerAttached = false
+    }
+
+    if (restoreStyles) {
+      restoreOwnedInlineStyles()
+    }
+
+    releaseIframeOwnership()
+  }
+
+  const crashToErrorState = (reason: string): void => {
+    if (state === 'destroyed') {
+      return
+    }
+
+    state = 'destroyed'
+    log('fatal cascade', { reason })
+
+    // tear down every observer, listener and timer before swapping `srcdoc`, so that
+    // any work dispatched between the swap and garbage collection is silently ignored.
+    tearDownTransport()
+
+    try {
+      iframe.srcdoc = renderFatalFrameErrorHtml(reason)
+    } catch {
+      // some sandboxed contexts disallow srcdoc; the iframe stays as-is
+    }
+
+    // notify publisher code only after transport teardown and crash ui
+    // installation, so synchronous recovery cannot be overwritten by the
+    // dying instance after its callback returns.
+    notifyStateChange('destroyed')
+
+    callHost(
+      () => options?.onError,
+      Object.freeze({ type: 'fatal', reason, message: `aetherframe: fatal — ${reason}` })
+    )
+  }
+
+  // the shape a host-side width change keeps: a hint's initial aspect, a fixed-ratio frame's own
+  const responsiveAspectOf = (measurement: ResizeEvent): AspectDimensions | undefined => {
+    if (measurement.hint) {
+      return initialAspect
+    }
+
+    if (measurement.sizingMode === 'fixed-ratio') {
+      return measuredAspect
+    }
+
+    return undefined
+  }
+
+  const applyResponsiveResizeToRenderedWidth = (): void => {
+    const previous = lastMeasurement
+
+    if (state === 'destroyed' || !previous) {
+      return
+    }
+
+    const aspect = responsiveAspectOf(previous)
+
+    if (!aspect) {
+      return
+    }
+
+    const event = rescaleMeasurement(iframe, aspect, previous)
+
+    if (isSameMeasurement(previous, event)) {
+      return
+    }
+
+    lastMeasurement = event
+    log('responsive resize', event)
+    sizing.resize(event)
+  }
+
+  const widthWatch = createWidthWatch(iframe, applyResponsiveResizeToRenderedWidth, log)
+
+  // initial aspect hint
+
+  /**
+   * Reserves the correct aspect ratio immediately from the iframe's own
+   * `?w=`/`?h=` src, synchronously at init — before the shell handshake.
+   *
+   * Without this the iframe paints at the default ~150px until the
+   * `shell:ready` postMessage round-trip lands, so every embed flashes at the
+   * same wrong height regardless of provider. `shell:ready` later refines the
+   * hint with the provider's true sizing and the first real measurement
+   * replaces it. Mirrors the no-flash behaviour of the React `<Aetherframe>`.
+   */
+  const applyInitialAspectFromSrc = (): void => {
+    if (lastMeasurement) {
+      return
+    }
+
+    const parsed = parseAspectRatioFromSrc(iframe.src)
+
+    if (!parsed.valid) {
+      return
+    }
+
+    initialAspect = Object.freeze({ width: parsed.width, height: parsed.height })
+
+    const hint = Object.freeze(scaleInitialAspectHint(iframe, initialAspect))
+
+    lastMeasurement = hint
+    widthWatch.start()
+    log('initial aspect hint (from src)', hint)
+    sizing.hint(hint, initialAspect)
+  }
+
+  // message handlers
+
+  const onShellReady = (data: ShellReadyMessage): void => {
+    cancelHostProbeRetry()
+
+    // the first challenge-bound ready shows that a shell document which
+    // received this probe answered it, not that it is still the frame's
+    // current document. its session and challenge are echoed while transport
+    // remains handshaking until the shell re-emits ready after host:ready.
+    const isShellAcknowledgement = hostReadySent && data.challenge === hostChallenge
+
+    if (!isShellAcknowledgement) {
+      // a shell that took a later probe discards a host:ready answering an earlier one
+      hostChallenge = data.challenge
+      hostReadySent = false
+    }
+
+    if (!sendHostReady()) {
+      return
+    }
+
+    // server-attested initial aspect ratio from the shell url — refines the
+    // synchronous src hint with the provider's true sizing (e.g. an intrinsic
+    // estimated height). applies while no real measurement exists; a genuine
+    // measurement (hint !== true) locks it out.
+    const canRefineHint = !isShellAcknowledgement
+      && (!lastMeasurement || lastMeasurement.hint === true)
+
+    if (canRefineHint) {
+      const aspect = validateAspectRatio({ width: data.initialWidth, height: data.initialHeight })
+
+      if (aspect.valid) {
+        // the envelope check admits a width cap only for a mode that allows one
+        const widthCap = data.maxWidth
+
+        initialAspect = Object.freeze({ width: aspect.width, height: aspect.height })
+
+        const mutableHint = scaleInitialAspectHint(iframe, initialAspect, widthCap)
+
+        mutableHint.sizingMode = data.sizingMode
+
+        if (widthCap) {
+          mutableHint.maxWidth = widthCap
+        }
+
+        const hint = Object.freeze(mutableHint)
+
+        lastMeasurement = hint
+        widthWatch.start()
+        log('initial aspect hint', hint)
+        sizing.hint(hint, initialAspect, widthCap)
+      } else {
+        log('rejected initial aspect hint', { reason: aspect.reason })
+      }
+    }
+
+    if (state === 'destroyed') {
+      return
+    }
+
+    if (!isShellAcknowledgement) {
+      log('waiting for shell acknowledgement')
+
+      return
+    }
+
+    awaitingReadyAfterLoad = false
+
+    if (handshakeTimeoutId !== null) {
+      clearTimeout(handshakeTimeoutId)
+      handshakeTimeoutId = null
+    }
+
+    if (!transitionState('connected')) {
+      return
+    }
+
+    log('connected')
+
+    if (!readyDispatched) {
+      readyDispatched = true
+
+      callHost(() => options?.onReady, Object.freeze({ origin: shellOrigin, initialAspect }))
+    }
+
+    // after the ready report, so a failed post's fatal is the last thing publisher code hears
+    postConsent()
+
+    if (state !== 'connected') {
+      pendingHandshakeResize = null
+
+      return
+    }
+
+    const pendingResize = pendingHandshakeResize
+
+    pendingHandshakeResize = null
+
+    if (pendingResize) {
+      log('applying resize buffered during handshake')
+      onEmbedResize(pendingResize)
+    }
+  }
+
+  const onEmbedResize = (data: ShellResizeMessage): void => {
+    const draft: MeasurementDraft = {
+      height: data.height,
+      width: data.width,
+      sizingMode: data.sizingMode,
+    }
+
+    if (typeof data.maxWidth === 'number') {
+      draft.maxWidth = data.maxWidth
+    }
+
+    const immutableEvent: ResizeEvent = Object.freeze(draft)
+
+    lastMeasurement = immutableEvent
+    measuredAspect = { width: data.width, height: data.height }
+
+    if (immutableEvent.sizingMode === 'fixed-ratio') {
+      widthWatch.start()
+    } else {
+      widthWatch.stop()
+    }
+
+    log('resize', immutableEvent)
+    sizing.resize(immutableEvent)
+  }
+
+  const onEmbedError = (data: ShellErrorMessage): void => {
+    const error: ContentErrorEvent = Object.freeze({ ...data.error })
+
+    log('error', error)
+
+    callHost(() => options?.onError, error)
+  }
+
+  const onShellFatal = (data: ShellFatalMessage): void => {
+    crashToErrorState(data.reason)
+  }
+
+  // core message listener
+
+  const acceptShellEnvelope = (
+    message: ShellMessage
+  ): AcceptedShellEnvelope | null => {
+    const deferUntilConnected = message.type === 'shell:embed-resize'
+      && state === 'handshaking'
+      && hostReadySent
+
+    if (
+      message.type !== 'shell:ready'
+        && state !== 'connected'
+        && !deferUntilConnected
+    ) {
+      log('rejecting shell data until the current session is fully acknowledged')
+
+      return null
+    }
+
+    if (!shellSessionId) {
+      if (message.type !== 'shell:ready') {
+        log('rejecting shell data before session adoption')
+
+        return null
+      }
+
+      shellSessionId = message.sessionId
+      lastShellSeq = message.seq
+
+      return { deferUntilConnected: false, sessionChanged: false }
+    }
+
+    if (message.sessionId === shellSessionId) {
+      if (message.seq <= lastShellSeq) {
+        log('rejecting replayed or out-of-order shell message')
+
+        return null
+      }
+
+      lastShellSeq = message.seq
+
+      return { deferUntilConnected, sessionChanged: false }
+    }
+
+    if (message.type !== 'shell:ready') {
+      log('rejecting non-ready message from a replacement shell session')
+
+      return null
+    }
+
+    shellSessionId = message.sessionId
+    lastShellSeq = message.seq
+
+    return { deferUntilConnected: false, sessionChanged: true }
+  }
+
+  const handleMessage = (event: MessageEvent): void => {
+    if (state === 'destroyed') {
+      return
+    }
+
+    if (
+      event.source !== boundContentWindow
+        || event.origin !== shellOrigin
+    ) {
+      return
+    }
+
+    // recheck every mutable host-side posture before accepting data. a host
+    // realm can race a navigation before observation, so this detects and
+    // terminates violations but cannot retroactively undo a leaked referrer.
+    if (!assertBoundFrameIntegrity()) {
+      return
+    }
+
+    const message: unknown = event.data
+
+    if (!isShellMessage(message)) {
+      log('rejecting malformed shell message')
+
+      return
+    }
+
+    // ready and fatal envelopes may carry a challenge; only one this probe cycle sent counts
+    if ('challenge' in message && !issuedChallenges.has(message.challenge)) {
+      log('rejecting a stale or unknown host challenge')
+
+      return
+    }
+
+    if (message.type === 'shell:ready' && message.frameUrl !== boundShellUrl) {
+      log('rejecting shell ready from a different live frame URL')
+
+      return
+    }
+
+    // a fatal echoing a challenge of this cycle comes from a document that received its probe,
+    // the proof ready adoption relies on. it ends the instance before the acknowledgement, so a
+    // shell that crashes mid-handshake does not leave the page waiting out the handshake timeout.
+    if (message.type === FATAL_TYPE && message.challenge) {
+      onShellFatal(message)
+
+      return
+    }
+
+    const accepted = acceptShellEnvelope(message)
+
+    if (!accepted) {
+      return
+    }
+
+    if (accepted.sessionChanged) {
+      pendingHandshakeResize = null
+      hostReadySent = false
+      readyDispatched = false
+      transitionState('handshaking')
+      log('adopted replacement shell session')
+    }
+
+    if (message.type === 'shell:embed-resize' && accepted.deferUntilConnected) {
+      pendingHandshakeResize = message
+      log('buffering resize until shell acknowledgement')
+
+      return
+    }
+
+    if (message.type === 'shell:ready') {
+      onShellReady(message)
+    } else if (message.type === 'shell:embed-resize') {
+      onEmbedResize(message)
+    } else if (message.type === 'shell:embed-error') {
+      onEmbedError(message)
+    } else {
+      onShellFatal(message)
+    }
+  }
+
+  // lifecycle
+
+  // probes now, or arms the deadline and waits for the load, as `probeWaitsForNavigation` rules
+  const startHandshake = (): void => {
+    const progress = { initialNavigationLoaded, replacesLiveDocument, navigationUnderway }
+
+    if (!probeWaitsForNavigation(progress)) {
+      sendHostProbe()
+
+      return
+    }
+
+    awaitingReadyAfterLoad = true
+    armHandshakeTimeout()
+  }
+
+  const proceedWithInit = (): void => {
+    if (state === 'destroyed' || state === 'handshaking' || state === 'connected') {
+      return
+    }
+
+    registerShellTransport(realmTransportRegistry, boundContentWindow, handleMessage)
+
+    // a state callback may destroy the instance; arm nothing after teardown
+    if (!transitionState('handshaking')) {
+      return
+    }
+
+    startHandshake()
+  }
+
+  // html lazy loading loads a frame no later than its entry into the viewport
+  const onFrameInViewport = (): void => {
+    if (state === 'destroyed' || navigationUnderway) {
+      return
+    }
+
+    navigationUnderway = true
+
+    if (awaitingReadyAfterLoad) {
+      startHandshake()
+    }
+  }
+
+  const onFrameAttributeChange = (): void => {
+    if (state !== 'destroyed') {
+      assertBoundFrameIntegrity()
+    }
+  }
+
+  const cleanup = (): void => {
+    if (state === 'destroyed') {
+      return
+    }
+
+    state = 'destroyed'
+    log('destroyed')
+    tearDownTransport(true)
+    notifyStateChange('destroyed')
+  }
+
+  try {
+    iframe.addEventListener('load', handleIframeLoad)
+    hostLoadListenerAttached = true
+
+    hostIntegrityObserver = observeFrameIntegrity(iframe, onFrameAttributeChange, log)
+
+    // in lazy mode too, so a lazy frame holds its space before it scrolls into view
+    applyInitialAspectFromSrc()
+
+    // lazy mode: the caller's option, or the frame's own `loading="lazy"`
+    const startsLazily = Boolean(options?.lazy) || declaresLazyLoading(iframe)
+
+    if (startsLazily && typeof IntersectionObserver !== 'undefined') {
+      try {
+        const startObserver = observeFirstIntersection(iframe, lazyRootMargin, proceedWithInit)
+
+        lazyObservers.push(startObserver)
+
+        if (!navigationUnderway) {
+          const viewportObserver = observeFirstIntersection(iframe, '0px', onFrameInViewport)
+
+          lazyObservers.push(viewportObserver)
+        }
+      } catch {
+        disconnectLazyObservers()
+        log('IntersectionObserver failed; falling back to eager initialization')
+        proceedWithInit()
+      }
+    } else {
+      if (startsLazily) {
+        log('IntersectionObserver unavailable; falling back to eager initialization')
+      }
+
+      proceedWithInit()
+    }
+  } catch (error) {
+    state = 'destroyed'
+    tearDownTransport(true)
+    throw error
+  }
+
+  // public instance
+
+  return Object.freeze({
+    destroy: cleanup,
+
+    grantConsent() {
+      consentGranted = true
+      postConsent()
+    },
+
+    holdResize() {
+      sizing.hold()
+    },
+
+    releaseResize() {
+      // a destroyed frame got its own inline styles back; a kept write must not undo that
+      if (state !== 'destroyed') {
+        sizing.release()
+      }
+    },
+
+    get origin() {
+      return shellOrigin
+    },
+
+    get state() {
+      return state
+    },
+
+    get connected() {
+      return state === 'connected'
+    },
+
+    // the size the box has, as reported; a held size is reported on release
+    get measurement() {
+      return sizing.reported
+    },
+  })
+}

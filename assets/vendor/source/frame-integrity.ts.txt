@@ -1,0 +1,65 @@
+/**
+ * The host-side posture a bound shell iframe keeps: the origin-only referrer policy, no `srcdoc`,
+ * the permalink it was bound with and the window it had then. A change to any of them can move the
+ * established trust to another document, so the instance ends on the first breach it sees, either
+ * at a transport boundary or, where `MutationObserver` exists, as soon as an attribute changes.
+ */
+
+const WATCHED_ATTRIBUTES = ['referrerpolicy', 'src', 'srcdoc']
+
+/** The fatal reason for the first posture `iframe` no longer keeps, or null while it keeps all. */
+export function frameIntegrityBreach(
+  iframe: HTMLIFrameElement,
+  boundShellUrl: string,
+  boundContentWindow: Window
+): string | null {
+  if (iframe.referrerPolicy !== 'origin') {
+    return 'referrer_policy_mismatch'
+  }
+
+  if (iframe.hasAttribute('srcdoc')) {
+    return 'srcdoc_mismatch'
+  }
+
+  if (iframe.src !== boundShellUrl) {
+    return 'frame_url_mismatch'
+  }
+
+  if (iframe.contentWindow !== boundContentWindow) {
+    return 'content_window_mismatch'
+  }
+
+  return null
+}
+
+/**
+ * Calls `onChange` whenever a watched attribute of `iframe` changes. Without a working
+ * `MutationObserver` it observes nothing and answers null, and integrity is then enforced at the
+ * transport boundaries alone.
+ */
+export function observeFrameIntegrity(
+  iframe: HTMLIFrameElement,
+  onChange: () => void,
+  log: (...args: unknown[]) => void
+): MutationObserver | null {
+  if (typeof MutationObserver === 'undefined') {
+    return null
+  }
+
+  let observer: MutationObserver | null = null
+
+  try {
+    observer = new MutationObserver(onChange)
+    observer.observe(iframe, { attributes: true, attributeFilter: WATCHED_ATTRIBUTES })
+
+    return observer
+  } catch {
+    if (observer) {
+      observer.disconnect()
+    }
+
+    log('MutationObserver unavailable; enforcing integrity at transport boundaries')
+
+    return null
+  }
+}

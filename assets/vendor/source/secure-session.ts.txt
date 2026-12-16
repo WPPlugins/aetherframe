@@ -1,0 +1,63 @@
+/**
+ * Canonical RFC 4122 version-4 identities from the browser CSPRNG: the host's handshake
+ * challenges, and the shape every shell session id must have.
+ */
+
+const UUID_V4_PATTERN = /^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/
+const UUID_BYTE_LENGTH = 16
+
+interface SecureRandomSource {
+  randomUUID?: () => string
+  getRandomValues?: (array: Uint8Array<ArrayBuffer>) => Uint8Array<ArrayBuffer>
+}
+
+/** Whether `value` is a canonical lowercase version-4 UUID. */
+export const isCanonicalSessionId = (value: unknown): value is string => (
+  typeof value === 'string' && UUID_V4_PATTERN.test(value)
+)
+
+/**
+ * A fresh version-4 uuid from `source`: its `randomUUID` when that answers a canonical one, else 16
+ * bytes of its `getRandomValues` with the version and variant bits set. Throws when the source
+ * offers neither, or answers bytes of the wrong length.
+ */
+export function createSecureSessionId(
+  source: SecureRandomSource | null | undefined = globalThis.crypto
+): string {
+  if (source && typeof source.randomUUID === 'function') {
+    const uuid = source.randomUUID()
+
+    if (UUID_V4_PATTERN.test(uuid)) {
+      return uuid
+    }
+  }
+
+  if (!source || typeof source.getRandomValues !== 'function') {
+    throw new Error('aetherframe: secure random unavailable')
+  }
+
+  const bytes = source.getRandomValues(new Uint8Array(UUID_BYTE_LENGTH))
+
+  if (!(bytes instanceof Uint8Array) || bytes.length !== UUID_BYTE_LENGTH) {
+    throw new Error('aetherframe: secure random failed')
+  }
+
+  bytes[6] = (bytes[6] & 0x0f) | 0x40
+  bytes[8] = (bytes[8] & 0x3f) | 0x80
+
+  const hex = [...bytes].map((byte) => byte.toString(16).padStart(2, '0'))
+
+  const uuid = [
+    hex.slice(0, 4).join(''),
+    hex.slice(4, 6).join(''),
+    hex.slice(6, 8).join(''),
+    hex.slice(8, 10).join(''),
+    hex.slice(10).join(''),
+  ].join('-')
+
+  if (!UUID_V4_PATTERN.test(uuid)) {
+    throw new Error('aetherframe: secure random failed')
+  }
+
+  return uuid
+}

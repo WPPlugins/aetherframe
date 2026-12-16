@@ -1,0 +1,259 @@
+import type { SizingMode } from './types'
+
+import {
+  CANONICAL_SHELL_PATH_PATTERN,
+  UNSAFE_RAW_SHELL_URL_PATTERN,
+  hasAllowedCleartextShellTransport,
+} from './shell-url-rules'
+
+declare const __AETHERFRAME_COMMIT__: string | undefined
+declare const __AETHERFRAME_VERSION__: string | undefined
+
+/** The sdk's version: the package's `version` when this build was made. */
+export const VERSION: string = typeof __AETHERFRAME_VERSION__ === 'string'
+  ? __AETHERFRAME_VERSION__
+  : '0.0.0-dev'
+
+/** The 40-character git commit hash this sdk build belongs to. */
+export const COMMIT: string = typeof __AETHERFRAME_COMMIT__ === 'string'
+  ? __AETHERFRAME_COMMIT__
+  : '0000000000000000000000000000000000000000'
+
+/** The `source` every message from the shell carries. */
+export const SHELL_SOURCE = 'aetherframe:shell'
+
+/** The `source` every message the SDK posts to the shell carries. */
+export const HOST_SOURCE = 'aetherframe:sdk'
+
+/** The root margin a lazy start uses when the caller names none. */
+export const DEFAULT_LAZY_ROOT_MARGIN = '200px'
+
+/**
+ * Whether a frame in `mode` may carry a width cap: an intrinsic provider (Instagram, X) caps its
+ * rendered width, and a capped fixed-ratio frame (a gif) keeps its shape only up to its stored
+ * width. Dynamic and fallback frames always fill the container.
+ */
+export const allowsWidthCap = (mode: SizingMode | undefined): boolean => (
+  mode === 'intrinsic' || mode === 'fixed-ratio'
+)
+
+/** The smallest width or height, in css pixels, the SDK accepts from a permalink or a message. */
+export const MIN_DIMENSION = 1
+
+/** The largest width or height, in css pixels, the SDK accepts from a permalink or a message. */
+export const MAX_DIMENSION = 8000
+
+/**
+ * The largest ratio of an embed's longer side to its shorter one. A ratio such as 1:9999 could
+ * stretch the frame far past the viewport, to hijack scrolling or to track the viewer off screen.
+ */
+export const MAX_ASPECT_RATIO_FACTOR = 20
+
+/** Whether a frame theme names a built-in preset or a two-character base62 account theme. */
+export const isFrameTheme = (value: string): boolean => /^(?:dark|light|ethereal|[A-Za-z0-9]{2})$/.test(value)
+
+const MAX_SHELL_FRAME_URL_LENGTH = 2_048
+
+/** The hostname of the page running this code, or null outside a browser. */
+const ambientHostname = (): string | null => globalThis.location?.hostname ?? null
+
+/** A frame's width and height, in css pixels. */
+export interface AspectRatio {
+  width: number
+  height: number
+}
+
+/** A permalink that passed {@link parseShellFrameUrl}, with its origin and dimensions read out. */
+export interface ShellFrameUrl {
+  readonly href: string
+  readonly origin: string
+  readonly width: number
+  readonly height: number
+}
+
+/** The outcome of checking a width and height: the pair when valid, else why it is not. */
+export type AspectRatioValidation =
+  | { valid: true, width: number, height: number }
+  | { valid: false, reason: 'missing' | 'not_integer' | 'out_of_range' | 'ratio_too_extreme' }
+
+/** Whether a whole number lies within the accepted dimension range. */
+const isInDimensionRange = (value: number): boolean => {
+  return value >= MIN_DIMENSION && value <= MAX_DIMENSION
+}
+
+/**
+ * Checks a width and height as an aspect-ratio hint: both must be integers from
+ * {@link MIN_DIMENSION} through {@link MAX_DIMENSION}, and the longer side at most
+ * {@link MAX_ASPECT_RATIO_FACTOR} times the shorter.
+ */
+export const validateAspectRatio = (input: Partial<AspectRatio>): AspectRatioValidation => {
+  const { width, height } = input
+
+  if (typeof width !== 'number' || typeof height !== 'number') {
+    return { valid: false, reason: 'missing' }
+  }
+
+  if (!Number.isInteger(width) || !Number.isInteger(height)) {
+    return { valid: false, reason: 'not_integer' }
+  }
+
+  if (!isInDimensionRange(width) || !isInDimensionRange(height)) {
+    return { valid: false, reason: 'out_of_range' }
+  }
+
+  const larger = Math.max(width, height)
+  const smaller = Math.min(width, height)
+
+  if (larger / smaller > MAX_ASPECT_RATIO_FACTOR) {
+    return { valid: false, reason: 'ratio_too_extreme' }
+  }
+
+  return { valid: true, width, height }
+}
+
+/**
+ * The `&t=<theme>` a canonical shell url ends with: `''` when it names no theme, `null` when its
+ * theme is malformed.
+ */
+const shellThemeSuffix = (url: URL): string | null => {
+  const theme = url.searchParams.get('t')
+
+  if (theme === null) {
+    return ''
+  }
+
+  if (!isFrameTheme(theme)) {
+    return null
+  }
+
+  return `&t=${theme}`
+}
+
+/** Whether a raw shell url can be canonical: of bounded length, without a fragment or unsafe text. */
+const hasShellUrlSpelling = (rawSrc: string): boolean => {
+  if (rawSrc.length < 1 || rawSrc.length > MAX_SHELL_FRAME_URL_LENGTH) {
+    return false
+  }
+
+  return !rawSrc.includes('#') && !UNSAFE_RAW_SHELL_URL_PATTERN.test(rawSrc)
+}
+
+/**
+ * Parses a permalink against the exact shell url contract, without navigating to it: an absolute
+ * https url (cleartext http only for a loopback host, or for the project's mdns hosts during local
+ * development), one six-character frame code with an optional four-character public revision marker, and exactly
+ * `?w=<width>&h=<height>` in that order, optionally followed by `&t=<theme>`, the frame theme the
+ * shell renders with. Only that exact absolute spelling is accepted, so a relative url or another
+ * page on the same origin cannot pass for a shell document.
+ *
+ * @param rawSrc the url exactly as written
+ * @param runtimeHostname the hostname that may vouch for cleartext http to the project's mdns
+ *   hosts; omitted, the page's own hostname. The server sdk passes a validated hostname or null, so
+ *   it never trusts an ambient `location`.
+ * @returns the parsed permalink, or null when it breaks the contract
+ */
+export const parseShellFrameUrl = (
+  rawSrc: string | null,
+  runtimeHostname?: string | null
+): ShellFrameUrl | null => {
+  if (typeof rawSrc !== 'string' || !hasShellUrlSpelling(rawSrc)) {
+    return null
+  }
+
+  try {
+    // deliberately omit a base URL: relative and scheme-relative values are
+    // not shell capabilities and must never inherit authority from the host.
+    const url = new URL(rawSrc)
+    const trustedHostname = runtimeHostname === undefined ? ambientHostname() : runtimeHostname
+
+    const hasAllowedCleartextTransport = url.protocol === 'http:'
+      && hasAllowedCleartextShellTransport(url.hostname, trustedHostname)
+
+    const hasAllowedTransport = url.protocol === 'https:' || hasAllowedCleartextTransport
+
+    if (rawSrc !== url.href || !hasAllowedTransport) {
+      return null
+    }
+
+    if (url.username !== '' || url.password !== '' || url.hash !== '') {
+      return null
+    }
+
+    if (url.hostname.endsWith('.') || url.origin === 'null') {
+      return null
+    }
+
+    if (!CANONICAL_SHELL_PATH_PATTERN.test(url.pathname)) {
+      return null
+    }
+
+    const width = Number(url.searchParams.get('w'))
+    const height = Number(url.searchParams.get('h'))
+    const aspect = validateAspectRatio({ width, height })
+    const themeSuffix = shellThemeSuffix(url)
+
+    if (
+      !aspect.valid
+        || themeSuffix === null
+        || url.search !== `?w=${aspect.width}&h=${aspect.height}${themeSuffix}`
+    ) {
+      return null
+    }
+
+    return Object.freeze({
+      href: url.href,
+      origin: url.origin,
+      width: aspect.width,
+      height: aspect.height,
+    })
+  } catch {
+    return null
+  }
+}
+
+/**
+ * The shell origin an iframe's `src` names, or null when the `src` is no exact permalink. The SDK
+ * takes the origin it trusts from this before it listens for messages, and never from a message.
+ */
+export const resolveShellOrigin = (iframe: HTMLIFrameElement): string | null => {
+  const shellFrameUrl = parseShellFrameUrl(iframe.getAttribute('src'))
+
+  if (!shellFrameUrl) {
+    return null
+  }
+
+  return shellFrameUrl.origin
+}
+
+/**
+ * Reads the `w` and `h` of a permalink as an aspect-ratio hint: the checked pair, or the reason it
+ * fails, for the caller to report. A relative url resolves against the page. For dimensions that do
+ * not come from a url, use {@link validateAspectRatio}.
+ */
+export const parseAspectRatioFromSrc = (src: string): AspectRatioValidation => {
+  try {
+    const baseUrl = typeof window !== 'undefined' ? window.location.href : 'http://localhost'
+    const url = new URL(src, baseUrl)
+    const widthToken = url.searchParams.get('w')
+    const heightToken = url.searchParams.get('h')
+
+    if (widthToken === null || heightToken === null) {
+      return { valid: false, reason: 'missing' }
+    }
+
+    const aspect = validateAspectRatio({ width: Number(widthToken), height: Number(heightToken) })
+
+    // the shell route serves only the plain decimal spelling of each side, so
+    // `01`, `0x280` or `64e1` are not the integer the server would render.
+    if (
+      aspect.valid
+        && (widthToken !== String(aspect.width) || heightToken !== String(aspect.height))
+    ) {
+      return { valid: false, reason: 'not_integer' }
+    }
+
+    return aspect
+  } catch {
+    return { valid: false, reason: 'missing' }
+  }
+}

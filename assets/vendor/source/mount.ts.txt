@@ -1,0 +1,54 @@
+import type { HostInstance, InitOptions } from './types'
+
+import { bindFrame } from './init'
+import { assertValidInitOptions } from './init-options'
+import { parseShellFrameUrl } from './protocol'
+
+/**
+ * Binds and navigates an iframe: validates the permalink, sets `referrerPolicy="origin"` before the
+ * browser receives the url, assigns `src`, and starts the handshake. Unlike `init`, it leaves
+ * no step of that order to the caller.
+ *
+ * @param iframe an attached iframe with no `src` or `srcdoc`
+ * @param source the exact absolute permalink the api returned (`aetherframeUrl`)
+ * @param options the callbacks, the lazy start and the hold on the iframe's box
+ * @returns the bound frame's handle
+ * @throws when the iframe has `src` or `srcdoc`, `source` is not an exact permalink, an option is
+ *   invalid, or the iframe is detached; the iframe is left without `src`
+ */
+export function mount(
+  iframe: HTMLIFrameElement,
+  source: string,
+  options?: InitOptions
+): HostInstance {
+  if (!iframe || !(iframe instanceof HTMLIFrameElement)) {
+    throw new Error('aetherframe: mount requires an HTMLIFrameElement')
+  }
+
+  if (iframe.hasAttribute('src') || iframe.hasAttribute('srcdoc')) {
+    throw new Error('aetherframe: mount requires an iframe without src or srcdoc')
+  }
+
+  if (!iframe.isConnected || !iframe.contentWindow) {
+    throw new Error('aetherframe: mount requires an attached iframe with a contentWindow')
+  }
+
+  const shellFrameUrl = parseShellFrameUrl(source)
+
+  if (!shellFrameUrl) {
+    throw new Error('aetherframe: mount requires an exact absolute shell permalink')
+  }
+
+  assertValidInitOptions(options)
+
+  iframe.referrerPolicy = 'origin'
+
+  try {
+    iframe.src = shellFrameUrl.href
+
+    return bindFrame(iframe, options, true)
+  } catch (error) {
+    iframe.removeAttribute('src')
+    throw error
+  }
+}

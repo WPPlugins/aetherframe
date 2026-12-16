@@ -1,0 +1,14 @@
+{
+  "$schema": "https://schemas.wp.org/trunk/block.json",
+  "apiVersion": 3,
+  "name": "aetherframe/embed",
+  "version": "1.0.0",
+  "title": "aetherframe",
+  "description": "display an isolated embed from an aetherframe permalink or provider url.",
+  "category": "embed",
+  "icon": "embed-generic",
+  "textdomain": "aetherframe",
+  "attributes": { "src": { "type": "string", "default": "" }, "sourceUrl": { "type": "string", "default": "" }, "title": { "type": "string", "default": "" } },
+  "supports": { "html": false },
+  "editorScript": "aetherframe-block"
+}

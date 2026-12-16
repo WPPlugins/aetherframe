@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-14 16 1793 238" width="1793" height="238">
+  <defs>
+    <linearGradient id="afGrad" x1="0" y1="0" x2="1765" y2="0" gradientUnits="userSpaceOnUse">
+      <stop offset="0.0" stop-color="oklch(0.2 0.03 240)"/>
+      <stop offset="0.42" stop-color="oklch(0.2 0.03 240)"/>
+      <stop offset="0.62" stop-color="oklch(0.3 0.07 242)"/>
+      <stop offset="0.8" stop-color="oklch(0.4 0.13 244)"/>
+      <stop offset="1.0" stop-color="oklch(0.5 0.17 246)"/>
+    </linearGradient>
+    <mask id="afWord" maskUnits="userSpaceOnUse" x="-14" y="16" width="1793" height="238">
+      <g fill="none" stroke="#fff" stroke-width="28" stroke-linecap="round" stroke-linejoin="round">
+      <path transform="translate(0,0)" d="M 14.0,165.0 A 61.0,61.0 0 1,1 136.0,165.0 A 61.0,61.0 0 1,1 14.0,165.0 Z"/>
+      <path transform="translate(0,0)" d="M 136.0,165.0 L 136.0,226.0"/>
+      <path transform="translate(180.0,0)" d="M 136.0,165.0 A 61.0,61.0 0 1,0 117.4,208.9"/>
+      <path transform="translate(180.0,0)" d="M 14.0,165.0 L 136.0,165.0"/>
+      <path transform="translate(360.0,0)" d="M 38,60.0 L 38,194.0 A 32,32 0 0,0 70,226.0"/>
+      <path transform="translate(360.0,0)" d="M 12,104.0 L 72,104.0"/>
+      <path transform="translate(474.0,0)" d="M 14.0,44.0 L 14.0,226.0"/>
+      <path transform="translate(474.0,0)" d="M 14.0,152.0 A 48,48 0 0,1 110.0,152.0 L 110.0,226.0"/>
+      <path transform="translate(628.0,0)" d="M 136.0,165.0 A 61.0,61.0 0 1,0 117.4,208.9"/>
+      <path transform="translate(628.0,0)" d="M 14.0,165.0 L 136.0,165.0"/>
+      <path transform="translate(808.0,0)" d="M 14.0,142.0 L 14.0,226.0"/>
+      <path transform="translate(808.0,0)" d="M 14.0,142.0 A 38,38 0 0,1 83.1,120.2"/>
+      <path transform="translate(935.1277776829817,0)" d="M 42,226.0 L 42,81.0 A 33,33 0 0,1 89.0,48.0"/>
+      <path transform="translate(935.1277776829817,0)" d="M 12,104.0 L 76,104.0"/>
+      <path transform="translate(1068.1277776829816,0)" d="M 14.0,142.0 L 14.0,226.0"/>
+      <path transform="translate(1068.1277776829816,0)" d="M 14.0,142.0 A 38,38 0 0,1 83.1,120.2"/>
+      <path transform="translate(1195.2555553659631,0)" d="M 14.0,165.0 A 61.0,61.0 0 1,1 136.0,165.0 A 61.0,61.0 0 1,1 14.0,165.0 Z"/>
+      <path transform="translate(1195.2555553659631,0)" d="M 136.0,165.0 L 136.0,226.0"/>
+      <path transform="translate(1375.2555553659631,0)" d="M 14.0,146.0 L 14.0,226.0"/>
+      <path transform="translate(1375.2555553659631,0)" d="M 14.0,146.0 A 42,42 0 0,1 98.0,146.0 L 98.0,226.0"/>
+      <path transform="translate(1375.2555553659631,0)" d="M 98.0,146.0 A 42,42 0 0,1 182.0,146.0 L 182.0,226.0"/>
+      <path transform="translate(1601.2555553659631,0)" d="M 136.0,165.0 A 61.0,61.0 0 1,0 117.4,208.9"/>
+      <path transform="translate(1601.2555553659631,0)" d="M 14.0,165.0 L 136.0,165.0"/>
+      </g>
+    </mask>
+  </defs>
+  
+  <rect x="-14" y="16" width="1793" height="238" fill="url(#afGrad)" mask="url(#afWord)"/>
+</svg>

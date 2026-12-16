@@ -1,0 +1,147 @@
+/**
+ * The page's one shell transport: a realm-wide registry, shared by every SDK copy loaded into the
+ * page, of the iframes an SDK instance owns and the handlers bound to each shell window, behind a
+ * single source-indexed `message` listener.
+ */
+
+export type ShellTransportHandler = (event: MessageEvent) => void
+
+/**
+ * The registry every SDK copy in the page shares, stored on `window` under a global symbol. `abi`
+ * versions its shape, and a copy that finds another shape there refuses to bind.
+ */
+export interface RealmTransportRegistry {
+  readonly abi: 1
+  readonly activeIframes: WeakSet<HTMLIFrameElement>
+  readonly handlers: Map<MessageEventSource, Set<ShellTransportHandler>>
+  readonly dispatchMessage: ShellTransportHandler
+}
+
+const REALM_TRANSPORT_REGISTRY_ABI = 1
+
+const REALM_TRANSPORT_REGISTRY_SYMBOL = Symbol.for('aetherframe.sdk.realm-transport-registry.v1')
+
+// the registry is realm-wide rather than module-local: a publisher can load a
+// bundled sdk and the browser-global sdk in the same page. both copies must
+// share iframe ownership and one source-indexed listener, or they would issue
+// competing handshakes to the same `WindowProxy`.
+const createRealmTransportRegistry = (): RealmTransportRegistry => {
+  const handlers = new Map<MessageEventSource, Set<ShellTransportHandler>>()
+
+  return Object.freeze({
+    abi: REALM_TRANSPORT_REGISTRY_ABI,
+    activeIframes: new WeakSet<HTMLIFrameElement>(),
+    handlers,
+
+    dispatchMessage(event: MessageEvent): void {
+      if (!event.source) {
+        return
+      }
+
+      const sourceHandlers = handlers.get(event.source)
+
+      if (!sourceHandlers) {
+        return
+      }
+
+      for (const handler of sourceHandlers) {
+        try {
+          handler(event)
+        } catch {
+          // one host instance must never block transport for another iframe.
+        }
+      }
+    },
+  })
+}
+
+const isRealmTransportRegistry = (
+  value: unknown
+): value is RealmTransportRegistry => {
+  return typeof value === 'object'
+    && value !== null
+    && !Array.isArray(value)
+    && Reflect.get(value, 'abi') === REALM_TRANSPORT_REGISTRY_ABI
+    && Reflect.get(value, 'activeIframes') instanceof WeakSet
+    && Reflect.get(value, 'handlers') instanceof Map
+    && typeof Reflect.get(value, 'dispatchMessage') === 'function'
+}
+
+/**
+ * The page's registry, installed on first use as a non-writable `window` property. Throws when
+ * another SDK copy installed an incompatible one, or when the property cannot be defined.
+ */
+export const getRealmTransportRegistry = (): RealmTransportRegistry => {
+  const existing: unknown = Reflect.get(window, REALM_TRANSPORT_REGISTRY_SYMBOL)
+
+  if (typeof existing !== 'undefined') {
+    if (!isRealmTransportRegistry(existing)) {
+      throw new Error('aetherframe: incompatible realm transport registry')
+    }
+
+    return existing
+  }
+
+  const registry = createRealmTransportRegistry()
+
+  try {
+    Object.defineProperty(
+      window,
+      REALM_TRANSPORT_REGISTRY_SYMBOL,
+
+      {
+        configurable: false,
+        enumerable: false,
+        value: registry,
+        writable: false,
+      }
+    )
+  } catch {
+    throw new Error('aetherframe: could not install realm transport registry')
+  }
+
+  return registry
+}
+
+/** Routes `source`'s messages to `handler`; the first registration adds the page's one listener. */
+export const registerShellTransport = (
+  registry: RealmTransportRegistry,
+  source: Window,
+  handler: ShellTransportHandler
+): void => {
+  let handlers = registry.handlers.get(source)
+
+  if (!handlers) {
+    handlers = new Set()
+    registry.handlers.set(source, handlers)
+  }
+
+  handlers.add(handler)
+
+  if (registry.handlers.size === 1 && handlers.size === 1) {
+    window.addEventListener('message', registry.dispatchMessage)
+  }
+}
+
+/** Stops routing `source`'s messages to `handler`; the last removal drops the page's listener. */
+export const unregisterShellTransport = (
+  registry: RealmTransportRegistry,
+  source: Window,
+  handler: ShellTransportHandler
+): void => {
+  const handlers = registry.handlers.get(source)
+
+  if (!handlers) {
+    return
+  }
+
+  handlers.delete(handler)
+
+  if (handlers.size === 0) {
+    registry.handlers.delete(source)
+  }
+
+  if (registry.handlers.size === 0) {
+    window.removeEventListener('message', registry.dispatchMessage)
+  }
+}

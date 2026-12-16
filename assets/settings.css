@@ -1,0 +1,61 @@
+/* corners follow the brand radius scale: 18px panels, 14px cards and notices, 12px controls */
+.aetherframe-settings { max-inline-size: 48rem; color: oklch(0.308 0.04 225); }
+.aetherframe-settings .af-header { align-items: center; display: flex; flex-wrap: wrap; gap: .75rem 1.5rem; justify-content: space-between; margin-block: 1.1rem 1.4rem; }
+.aetherframe-settings .af-header h1 { line-height: 1; margin: 0; padding: 0; }
+.aetherframe-settings .af-wordmark { border-radius: 8px; display: block; padding: .25rem; margin: -.25rem; }
+.aetherframe-settings .af-wordmark img { block-size: 1.6rem; display: block; inline-size: auto; }
+.aetherframe-settings .af-manage { align-items: center; display: inline-flex; gap: .4rem; }
+.aetherframe-settings .af-external { display: block; flex: none; }
+.aetherframe-settings > :is(.notice, .error, .updated) { border-radius: 14px; margin-block-end: 1rem; }
+.aetherframe-settings .af-panel { background: oklch(1 0 0); border: 1px solid oklch(0.881 0.019 222); border-radius: 18px; margin-block-end: 1rem; padding: clamp(1rem, 3vw, 1.6rem); }
+.aetherframe-settings .af-panel h2 { margin-block-start: 0; }
+.aetherframe-settings label { display: block; font-weight: 600; margin-block: 1rem .35rem; }
+.aetherframe-settings .regular-text { inline-size: 100%; max-inline-size: 35rem; }
+.aetherframe-settings input:is([type="password"], [type="url"], :not([type])), .aetherframe-settings select { border-radius: 12px; min-block-size: 2.5rem; padding-inline-start: .75rem; }
+.aetherframe-settings select { padding-inline-end: 2rem; }
+.aetherframe-settings textarea { border-radius: 12px; padding: .6rem .75rem; }
+.aetherframe-settings .button { border-radius: 12px; line-height: 1.5; min-block-size: 2.4rem; padding: .4rem 1rem; }
+.aetherframe-settings form .button { margin-block-start: .85rem; }
+/* the solid colour comes first, so a browser without oklch gradients still draws a readable button */
+.aetherframe-settings .button-primary, .aetherframe-settings .button-primary:hover { background-color: #a6dcd6; background-image: linear-gradient(105deg in oklch, oklch(0.865 0.078 183), oklch(0.851 0.079 245)); color: #0f3446; color: oklch(0.291 0.049 237); border-color: #4f8297; border-color: oklch(0.569 0.056 228); }
+.aetherframe-settings input[type="number"] { border-radius: 12px; min-block-size: 2.5rem; }
+.aetherframe-settings a { color: oklch(0.433 0.085 236); }
+
+/* the connected account */
+.aetherframe-settings .af-account-head { align-items: center; display: flex; flex-wrap: wrap; gap: .6rem; margin-block: 0 1rem; }
+.aetherframe-settings .af-status { align-items: center; background: oklch(0.965 0.004 220); border-radius: 999px; display: inline-flex; font-weight: 600; gap: .45rem; padding: .3rem .8rem; }
+.aetherframe-settings .af-status::before { background: currentcolor; block-size: .5rem; border-radius: 50%; content: ""; inline-size: .5rem; }
+.aetherframe-settings .af-status-ok { background: oklch(0.955 0.035 192); color: oklch(0.43 0.08 205); }
+.aetherframe-settings .af-status-warn { background: oklch(0.98 0.023 99); color: oklch(0.48 0.1 75); }
+.aetherframe-settings .af-status-error { background: oklch(0.965 0.013 12); color: oklch(0.5 0.18 25); }
+.aetherframe-settings .af-status-neutral { color: oklch(0.45 0.03 230); }
+.aetherframe-settings .af-notice { border-radius: 14px; margin-block: 0 1rem; padding: .8rem 1rem; }
+.aetherframe-settings .af-notice-error { background: oklch(0.965 0.013 12); color: oklch(0.38 0.12 25); }
+.aetherframe-settings .af-notice-warn { background: oklch(0.98 0.023 99); color: oklch(0.4 0.08 75); }
+.aetherframe-settings .af-details { display: grid; gap: .6rem; grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr)); margin: 0 0 1rem; }
+.aetherframe-settings .af-details > div { background: oklch(0.975 0.006 220); border-radius: 14px; padding: .8rem 1rem; }
+.aetherframe-settings .af-details dt { color: oklch(0.5 0.03 228); font-size: 12px; margin-block-end: .25rem; }
+.aetherframe-settings .af-details dd { font-weight: 600; margin: 0; overflow-wrap: anywhere; }
+.aetherframe-settings .af-details dd .description { display: block; font-weight: 400; }
+.aetherframe-settings .af-meter { background: oklch(0.9 0.015 222); block-size: 6px; border-radius: 999px; display: block; margin-block: .5rem .35rem; overflow: hidden; }
+.aetherframe-settings .af-meter > span { background: linear-gradient(90deg in oklch, oklch(0.83 0.2 180), oklch(0.67 0.2 250)); block-size: 100%; border-radius: inherit; display: block; }
+.aetherframe-settings .af-details > .af-stored { align-items: center; column-gap: 1rem; display: grid; grid-column: 1 / -1; grid-template-columns: 1fr auto; }
+.aetherframe-settings .af-stored .af-stored-action { grid-column: 2; grid-row: 1 / span 2; }
+.aetherframe-settings .af-stored .af-stored-action form .button { margin-block-start: 0; }
+.aetherframe-settings .af-actions { display: flex; flex-wrap: wrap; gap: .5rem; }
+.aetherframe-settings .af-dialog { background: oklch(1 0 0); border: 1px solid oklch(0.881 0.019 222); border-radius: 18px; color: inherit; max-inline-size: min(28rem, calc(100vw - 2rem)); padding: 1.4rem 1.6rem; }
+.aetherframe-settings .af-dialog::backdrop { background: oklch(0.25 0.03 230 / 0.35); }
+.aetherframe-settings .af-dialog h2 { margin-block: 0 .6rem; }
+.aetherframe-settings .af-dialog .af-actions { margin-block-start: 1rem; }
+.aetherframe-settings .button.af-button-danger { border-color: oklch(0.58 0.197 25); color: oklch(0.5 0.18 25); }
+.aetherframe-settings .button.af-button-danger:is(:hover, :focus) { background: oklch(0.965 0.013 12); border-color: oklch(0.5 0.18 25); color: oklch(0.42 0.16 25); }
+.aetherframe-settings .af-actions .button { margin-block-start: 0; }
+.aetherframe-settings .af-actions + .description { margin-block-start: .6rem; }
+
+/* browsers that shape corners draw the brand squircle (exponent about 3) over a corner 1.35 times longer */
+@supports (corner-shape: squircle) {
+  .aetherframe-settings :is(.af-panel, .af-dialog) { border-radius: 24px; corner-shape: superellipse(1.6); }
+  .aetherframe-settings :is(.af-notice, .af-details > div) { border-radius: 19px; corner-shape: superellipse(1.6); }
+  .aetherframe-settings > :is(.notice, .error, .updated) { border-radius: 19px; corner-shape: superellipse(1.6); }
+  .aetherframe-settings :is(.button, select, textarea, input:is([type="password"], [type="url"], :not([type]))) { border-radius: 16px; corner-shape: superellipse(1.6); }
+}
